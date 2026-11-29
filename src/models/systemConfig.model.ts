@@ -9,6 +9,12 @@ export interface ISystemConfig extends Document {
   storeCategories: string[];
   maintenanceMode: boolean;
   metadata?: Record<string, any>;
+  defaultSeatMicImage?: string;
+  defaultSeatLockImage?: string;
+  defaultRoomThemeImage?: string;
+  seatMicOptions?: Array<{ id: string; name: string; url: string }>;
+  seatLockOptions?: Array<{ id: string; name: string; url: string }>;
+  roomThemeOptions?: Array<{ id: string; name: string; url: string }>;
   updatedAt: Date;
   createdAt: Date;
 }
@@ -38,6 +44,12 @@ const SystemConfigSchema = new Schema<ISystemConfig>(
       ],
     },
     maintenanceMode: { type: Boolean, default: false },
+    defaultSeatMicImage: { type: String, default: '' },
+    defaultSeatLockImage: { type: String, default: '' },
+    defaultRoomThemeImage: { type: String, default: '' },
+    seatMicOptions: { type: Array, default: [] },
+    seatLockOptions: { type: Array, default: [] },
+    roomThemeOptions: { type: Array, default: [] },
     metadata: { type: Schema.Types.Mixed, default: {} },
   },
   { timestamps: true }

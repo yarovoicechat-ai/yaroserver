@@ -29,13 +29,24 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
       isDailyTaskEnabled: config?.isDailyTaskEnabled ?? true,
       maintenanceMode: config?.maintenanceMode ?? false,
       storeCategories: config?.storeCategories || [],
+      defaultSeatMicImage: config?.defaultSeatMicImage || '',
+      defaultSeatLockImage: config?.defaultSeatLockImage || '',
+      defaultRoomThemeImage: config?.defaultRoomThemeImage || '',
+      seatMicOptions: config?.seatMicOptions || [],
+      seatLockOptions: config?.seatLockOptions || [],
+      roomThemeOptions: config?.roomThemeOptions || [],
     });
   } catch (err: any) { return sendResponse(res, 500, false, 'Failed to fetch app configuration'); }
 };
 
 export const updateAppConfig = async (req: Request, res: Response) => {
   try {
-    const { isFamilyEnabled, isCpEnabled, isInviteEarnEnabled, isDailyTaskEnabled, maintenanceMode, metadata, feature, enabled } = req.body;
+    const {
+      isFamilyEnabled, isCpEnabled, isInviteEarnEnabled, isDailyTaskEnabled,
+      maintenanceMode, metadata, feature, enabled,
+      defaultSeatMicImage, defaultSeatLockImage, defaultRoomThemeImage,
+      seatMicOptions, seatLockOptions, roomThemeOptions,
+    } = req.body;
     const update: any = {};
     if (feature === 'family') update.isFamilyEnabled = Boolean(enabled);
     if (feature === 'cp') update.isCpEnabled = Boolean(enabled);
@@ -50,6 +61,12 @@ export const updateAppConfig = async (req: Request, res: Response) => {
     if (isInviteEarnEnabled !== undefined) update.isInviteEarnEnabled = Boolean(isInviteEarnEnabled);
     if (isDailyTaskEnabled !== undefined) update.isDailyTaskEnabled = Boolean(isDailyTaskEnabled);
     if (maintenanceMode !== undefined) update.maintenanceMode = Boolean(maintenanceMode);
+    if (defaultSeatMicImage !== undefined) update.defaultSeatMicImage = String(defaultSeatMicImage);
+    if (defaultSeatLockImage !== undefined) update.defaultSeatLockImage = String(defaultSeatLockImage);
+    if (defaultRoomThemeImage !== undefined) update.defaultRoomThemeImage = String(defaultRoomThemeImage);
+    if (Array.isArray(seatMicOptions)) update.seatMicOptions = seatMicOptions;
+    if (Array.isArray(seatLockOptions)) update.seatLockOptions = seatLockOptions;
+    if (Array.isArray(roomThemeOptions)) update.roomThemeOptions = roomThemeOptions;
     if (metadata !== undefined) update.metadata = metadata;
 
     const config = await SystemConfig.findOneAndUpdate(

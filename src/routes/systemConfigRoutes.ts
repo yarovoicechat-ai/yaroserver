@@ -17,6 +17,7 @@ router.get('/public', getPublicAppConfig);
 
 // Admin toggle and updates
 router.post('/toggle', verifyToken, adminManagers, updateAppConfig);
+router.post('/update', verifyToken, adminManagers, updateAppConfig);
 router.put('/update', verifyToken, adminManagers, updateAppConfig);
 
 export default router;
