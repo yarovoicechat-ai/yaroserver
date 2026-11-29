@@ -13,7 +13,7 @@ const handle = (work: (req: AuthRequest) => Promise<any>) => async (req: AuthReq
 };
 
 export const getCurrentRoomPK = handle(req => currentPK(String(req.params.id)));
-export const getRoomPKHistory = handle(req => pkHistory(String(req.params.id)));
+export const getRoomPKHistory = handle(req => pkHistory(String(req.params.id), String(req.query?.mode || '')));
 export const getRoomPKOpponents = handle(req => pkOpponents(String(req.params.id)));
 export const createRoomPK = handle(req => createPK(
   String(req.params.id),

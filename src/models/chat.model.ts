@@ -12,6 +12,7 @@ export interface IMessage extends Document {
   updatedAt: Date;
   requestId?: string;
   diamondsCharged?: number;
+  replyTo?: any;
 }
 
 // Schema
@@ -35,6 +36,7 @@ const messageSchema = new Schema<IMessage>(
     content: { type: String, required: true },
     requestId: { type: String },
     diamondsCharged: { type: Number, default: 0, min: 0 },
+    replyTo: { type: Schema.Types.Mixed, default: null },
     type: {
       type: String,
       enum: ["text", "image", "video", "audio", "file"],

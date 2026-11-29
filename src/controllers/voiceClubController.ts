@@ -322,7 +322,7 @@ export const getMyVoiceRoom = async (req: any, res: Response) => {
     const user = req.user;
     if (!user) return res.status(401).json({ success: false, message: 'Unauthorized' });
 
-    const room = await Room.findOne({ ownerId: user.id || user._id })
+    const room = await Room.findOne({ ownerId: user.id || user._id, isArchived: { $ne: true } })
       .select('+pinHash')
       .populate('ownerId', 'userId name image avatar gender meethiId country equippedFrame equippedFrameAsset uniqueId customDisplayId displayId storeInventory equippedCustomId')
       .lean();
@@ -435,7 +435,9 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
     }
 
     if (!room) {
-      room = await Room.findOne({ ownerId: user.id || user._id }).select('+pinHash');
+      room = await Room.findOne({ ownerId: user.id || user._id, isArchived: { $ne: true } })
+        .sort({ updatedAt: -1 })
+        .select('+pinHash');
     }
 
     const hasValidPin = Boolean(roomPin || room?.pinHash);

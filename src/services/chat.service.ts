@@ -78,10 +78,11 @@ export const getMessages = async (
     skip = 0
 ): Promise<IMessage[]> => {
     const convId = new Types.ObjectId(conversationId);
-    return await Message.find({ conversationId: convId })
-        .sort({ createdAt: 1 })
-        .skip(skip)
-        .limit(limit);
+    const messages = await Message.find({ conversationId: convId })
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(Math.max(0, Math.floor(skip) || 0))
+        .limit(Math.max(1, Math.floor(limit) || 50));
+    return messages.reverse();
 };
 
 // Get conversation list for a user

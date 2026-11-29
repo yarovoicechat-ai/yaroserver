@@ -158,7 +158,7 @@ export const sendMessageController = async (req: AuthRequest, res: Response) => 
     const requestId = String(req.body.requestId || randomUUID());
     if (!/^[a-zA-Z0-9_-]{8,100}$/.test(requestId)) return sendResponse(res, 400, false, 'Invalid message request ID');
     // Persist message and Diamond debit together; retries return the same message.
-    const delivery = await sendPricedChatMessage({ senderId: String(userId), receiverId, conversationId, content, requestId });
+    const delivery = await sendPricedChatMessage({ senderId: String(userId), receiverId, conversationId, content, requestId, replyTo: req.body.replyTo });
     const mockMessage = delivery.message;
     getIO().to(getUserRoom(String(userId))).emit('balanceUpdated', {
       diamonds: delivery.diamonds, coins: delivery.coins, userId: String(userId),
@@ -186,6 +186,8 @@ export const sendMessageController = async (req: AuthRequest, res: Response) => 
         body: content.length > 90 ? `${content.slice(0, 87)}...` : content,
         data: {
           type: 'message',
+          messageId: String(mockMessage._id),
+          createdAt: new Date(enrichedMessage.createdAt).toISOString(),
           action: 'open_chat',
           conversationId,
           senderId: String(userId),
@@ -240,7 +242,7 @@ export const getMessagesController = async (req: AuthRequest, res: Response) => 
         (p: any) => p && String(p._id) !== requesterId
       );
       if (other) {
-        const isOnline = await redis.sismember("online_users", String(other._id));
+        const isOnline = await redis.sismember("online_users", String(other._id)).catch(() => 0);
         otherParticipant = {
           ...other,
           isOnline: Boolean(isOnline),
@@ -333,48 +335,68 @@ export const deleteSeenMessagesController = async (req: AuthRequest, res: Respon
   }
 };
 
-// 👑 Owner Only: Delete single message
+// Delete single message (Sender or Owner/Admin)
 export const deleteMessageController = async (req: AuthRequest, res: Response) => {
   try {
+    const requesterId = String(req.user?.id || req.user?.userId || '');
     const requesterRole = String(req.user?.role || '').toLowerCase();
-    if (requesterRole !== 'owner') {
-      return sendResponse(res, 403, false, "Permission Denied: Only Owner panel has permission to delete messages.");
-    }
-
     const { id } = req.params;
     if (!id) {
       return sendResponse(res, 400, false, "Message ID is required");
     }
 
-    const deleted = await Message.findByIdAndDelete(id);
-    if (!deleted) {
+    const message = await Message.findById(id);
+    if (!message) {
       return sendResponse(res, 404, false, "Message not found");
     }
 
-    return sendResponse(res, 200, true, "Message deleted by Owner");
+    const isSender = String(message.sender) === requesterId;
+    const isPrivileged = ['owner', 'admin', 'root', 'superadmin'].includes(requesterRole);
+    if (!isSender && !isPrivileged) {
+      return sendResponse(res, 403, false, "Permission Denied: Only message sender or admin can delete this message.");
+    }
+
+    await Message.findByIdAndDelete(id);
+
+    try {
+      getIO().to(String(message.conversationId)).emit('messageDeleted', {
+        messageId: String(id),
+        conversationId: String(message.conversationId),
+      });
+    } catch (_) {}
+
+    return sendResponse(res, 200, true, "Message deleted successfully");
   } catch (error: any) {
     await Logger("deleteMessageController", error);
     return sendResponse(res, 500, false, error.message);
   }
 };
 
-// 👑 Owner Only: Delete conversation and all its messages
+// Delete conversation (Participant or Owner/Admin)
 export const deleteConversationController = async (req: AuthRequest, res: Response) => {
   try {
+    const requesterId = String(req.user?.id || req.user?.userId || '');
     const requesterRole = String(req.user?.role || '').toLowerCase();
-    if (requesterRole !== 'owner') {
-      return sendResponse(res, 403, false, "Permission Denied: Only Owner panel has permission to delete chats.");
-    }
-
     const { id } = req.params;
     if (!id) {
       return sendResponse(res, 400, false, "Conversation ID is required");
     }
 
+    const conversation = await Conversation.findById(id);
+    if (!conversation) {
+      return sendResponse(res, 404, false, "Conversation not found");
+    }
+
+    const isParticipant = (conversation.participants || []).some(p => String(p) === requesterId);
+    const isPrivileged = ['owner', 'admin', 'root', 'superadmin'].includes(requesterRole);
+    if (!isParticipant && !isPrivileged) {
+      return sendResponse(res, 403, false, "Permission Denied: You cannot delete this conversation.");
+    }
+
     await Message.deleteMany({ conversationId: id });
     await Conversation.findByIdAndDelete(id);
 
-    return sendResponse(res, 200, true, "Conversation and all messages deleted by Owner");
+    return sendResponse(res, 200, true, "Conversation deleted successfully");
   } catch (error: any) {
     await Logger("deleteConversationController", error);
     return sendResponse(res, 500, false, error.message);

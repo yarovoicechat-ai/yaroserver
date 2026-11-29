@@ -71,6 +71,19 @@ function emitSystemChat(io: any, roomId: string, canonicalId: string, text: stri
   emitToRoom(io, roomId, canonicalId, 'voice_room:chat_message', msg);
 }
 
+const participantId = (value: any): string => String(value?.userId || value?.id || value?._id || '').trim();
+const canManageCalculator = (room: any, user: any): boolean => {
+  const ids = [user?.id, user?._id, user?.userId].filter(Boolean).map(String);
+  if (!ids.length) return false;
+  if (['admin', 'superadmin', 'root', 'owner'].includes(String(user?.role || '').toLowerCase())) return true;
+  const ownerIds = [room.ownerId?._id, room.ownerId?.userId, typeof room.ownerId === 'object' ? null : room.ownerId].filter(Boolean).map(String);
+  return ownerIds.some(id => ids.includes(id)) || (room.admins || []).some((entry: any) => [entry?._id, entry?.userId, typeof entry === 'object' ? null : entry].filter(Boolean).some(id => ids.includes(String(id))));
+};
+const findCalculatorRoom = (rawId: string) => Room.findOne({ $or: [
+  { channelName: rawId }, { uniqueId: rawId }, { customDisplayId: rawId },
+  ...(Types.ObjectId.isValid(rawId) ? [{ _id: rawId }] : []),
+] }).populate('ownerId', 'userId name image avatar').lean();
+
 export class RoomCalculatorService {
   /**
    * Start a new calculator session in a voice room
@@ -90,33 +103,18 @@ export class RoomCalculatorService {
       throw new Error('Activity theme must be between 1 and 30 characters');
     }
 
-    const mins = Math.max(1, Math.min(60, Number(durationMins) || 10));
+    const suppliedMins = Number(durationMins);
+    const mins = Math.max(1, Math.min(60, Math.floor(Number.isFinite(suppliedMins) ? suppliedMins : 10)));
 
     // Verify room
-    const room = await Room.findOne({
-      $or: [
-        { channelName: rawId },
-        { uniqueId: rawId },
-        { customDisplayId: rawId },
-        ...(Types.ObjectId.isValid(rawId) ? [{ _id: rawId }] : []),
-      ],
-    }).populate('ownerId', 'userId name image avatar').lean();
+    const room = await findCalculatorRoom(rawId);
 
     if (!room) throw new Error('Room not found');
 
     const canonicalRoomId = room.channelName || rawId;
 
-    // Check permissions
     const actorId = String(user?.id || user?._id || user?.userId || '');
-    const ownerId = String(room.ownerId?._id || room.ownerId || '');
-    const isDirectOwner = ownerId === actorId || String((room.ownerId as any)?.userId || '') === actorId;
-    const isSystemAdmin = user?.role === 'admin' || user?.role === 'owner';
-    const roomAdmins = Array.isArray((room as any).admins) ? (room as any).admins : [];
-    const isRoomAdmin = roomAdmins.some((a: any) => String(a?._id || a) === actorId);
-
-    if (!isDirectOwner && !isSystemAdmin && !isRoomAdmin) {
-      throw new Error('Only the room host or authorized admin can start Calculator');
-    }
+    if (!canManageCalculator(room, user)) throw new Error('Only the room host or authorized admin can start Calculator');
 
     // Clear previous timer if running
     if (calculatorTimers.has(canonicalRoomId)) {
@@ -234,11 +232,15 @@ export class RoomCalculatorService {
       return;
     }
 
-    const diamonds = Math.max(1, Number(giftDiamonds) || 1);
+    const diamonds = Number(giftDiamonds);
+    const senderKey = participantId(sender);
+    const uniqueReceivers = [...new Map((Array.isArray(receivers) ? receivers : [])
+      .filter(rec => participantId(rec)).map(rec => [participantId(rec), rec] as [string, any])).values()];
+    if (!Number.isSafeInteger(diamonds) || diamonds <= 0 || !senderKey || !uniqueReceivers.length) return;
     state.totalScore += diamonds;
 
     // Update sender (Supporter)
-    const senderId = String(sender?.userId || sender?.id || sender?._id || 'unknown');
+    const senderId = senderKey;
     const senderName = sender?.name || 'Supporter';
     const senderAvatar = sender?.avatar || sender?.image || '';
 
@@ -255,9 +257,10 @@ export class RoomCalculatorService {
     if (senderName) state.supporterMap[senderId].name = senderName;
 
     // Update receivers (Charming)
-    const perReceiver = Math.max(1, Math.round(diamonds / (receivers.length || 1)));
-    for (const rec of receivers) {
-      const recId = String(rec?.userId || rec?.id || rec?._id || 'unknown');
+    const perReceiver = Math.floor(diamonds / uniqueReceivers.length);
+    let remainder = diamonds % uniqueReceivers.length;
+    for (const rec of uniqueReceivers) {
+      const recId = participantId(rec);
       const recName = rec?.name || 'Charming';
       const recAvatar = rec?.avatar || rec?.image || '';
 
@@ -269,7 +272,7 @@ export class RoomCalculatorService {
           score: 0,
         };
       }
-      state.charmingMap[recId].score += perReceiver;
+      state.charmingMap[recId].score += perReceiver + (remainder-- > 0 ? 1 : 0);
       if (recAvatar) state.charmingMap[recId].avatar = recAvatar;
       if (recName) state.charmingMap[recId].name = recName;
     }
@@ -330,6 +333,10 @@ export class RoomCalculatorService {
 
     if (!state) return null;
 
+    if (user) {
+      const room = await findCalculatorRoom(state.canonicalRoomId);
+      if (!room || !canManageCalculator(room, user)) throw new Error('Only the room host or authorized admin can end Calculator');
+    }
     if (state.status === 'ended') return state;
 
     // Clear auto-timer

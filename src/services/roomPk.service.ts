@@ -40,7 +40,7 @@ function requireOwner(room: any, user: any) {
   const currentActor = actorId(user);
   if (!currentActor) throw new RoomPKError('Authentication required to manage PK', 401);
   const isDirectOwner = ownerId(room) === currentActor;
-  const isSystemAdmin = user?.role === 'admin' || user?.role === 'owner';
+  const isSystemAdmin = ['admin', 'owner', 'root', 'superAdmin', 'super_admin'].includes(String(user?.role || ''));
   const isRoomAdmin = Array.isArray(room.admins) && room.admins.some((a: any) => String(a?._id || a) === currentActor);
   if (!isDirectOwner && !isSystemAdmin && !isRoomAdmin) {
     throw new RoomPKError('Only the room owner or authorized room admin can manage its PK', 403);
@@ -61,6 +61,38 @@ function roomSummary(room: any) {
 async function liveState(room: any) {
   const { getVoiceRoomState } = await import('../sockets/voiceRoomSocket');
   return getVoiceRoomState(normalizePKRoomId(room.channelName));
+}
+
+function liveMembers(state: any) {
+  const unique = new Map<string, any>();
+  for (const person of [
+    ...(state?.seats || []).map((seat: any) => seat?.user).filter(Boolean),
+    ...Object.values(state?.onlineUsers || {}),
+  ] as any[]) {
+    const aliases = [person?.userId, person?._id, person?.id, person?.uniqueId].filter(Boolean).map(String);
+    const key = aliases[0] || aliases[1];
+    if (key && !unique.has(key)) unique.set(key, person);
+  }
+  return [...unique.values()];
+}
+
+function memberForId(members: any[], value: unknown) {
+  const wanted = String(value || '').trim().toLowerCase();
+  return members.find(person => [person?.userId, person?._id, person?.id, person?.uniqueId]
+    .filter(Boolean).some(id => String(id).toLowerCase() === wanted));
+}
+
+function pkParticipant(person: any, seatIndex = -1) {
+  const userId = String(person?.userId || person?._id || person?.id || '');
+  return {
+    id: userId,
+    _id: String(person?._id || person?.id || userId),
+    userId,
+    name: person?.name || 'Member',
+    avatar: person?.avatar || person?.image || '',
+    seatIndex,
+    score: 0,
+  };
 }
 
 async function requireLiveHost(room: any) {
@@ -330,14 +362,16 @@ export async function createPK(roomId: string, config: any, user: any) {
     }
 
     const state = await liveState(own);
-    const roomUsers = [
-      ...(state.seats || []).map((s: any) => s.user).filter(Boolean),
-      ...Object.values(state.onlineUsers || {}),
-    ];
-    const userAInRoom = roomUsers.some((u: any) => [u.userId, u.id, u._id].map(String).includes(String(partA.userId)));
-    const userBInRoom = roomUsers.some((u: any) => [u.userId, u.id, u._id].map(String).includes(String(partB.userId)));
+    const roomUsers = liveMembers(state);
+    const userAInRoom = memberForId(roomUsers, partA.userId);
+    const userBInRoom = memberForId(roomUsers, partB.userId);
     if (!userAInRoom || !userBInRoom) {
       throw new RoomPKError('Both Vote PK participants must be in the room', 400);
+    }
+    const canonicalA = pkParticipant(userAInRoom);
+    const canonicalB = pkParticipant(userBInRoom);
+    if (canonicalA.userId === canonicalB.userId || canonicalA._id === canonicalB._id) {
+      throw new RoomPKError('Side A and Side B must be different participants', 400);
     }
 
     try {
@@ -345,8 +379,8 @@ export async function createPK(roomId: string, config: any, user: any) {
         roomIds: [canonicalId],
         busyRoomIds: [canonicalId],
         rooms: [
-          { id: String(partA.userId), title: partA.name || 'Side A', hostName: partA.name || 'Side A', coverImage: partA.avatar || '', userId: String(partA.userId) },
-          { id: String(partB.userId), title: partB.name || 'Side B', hostName: partB.name || 'Side B', coverImage: partB.avatar || '', userId: String(partB.userId) },
+          { id: canonicalA.userId, title: canonicalA.name, hostName: canonicalA.name, coverImage: canonicalA.avatar, userId: canonicalA.userId },
+          { id: canonicalB.userId, title: canonicalB.name, hostName: canonicalB.name, coverImage: canonicalB.avatar, userId: canonicalB.userId },
         ],
         invitedBy: hostActorId,
         durationSeconds: validDuration,
@@ -356,8 +390,8 @@ export async function createPK(roomId: string, config: any, user: any) {
         startedAt: new Date(now),
         endsAt: new Date(now + durationMs),
         inviteExpiresAt: new Date(now + durationMs),
-        participantA: partA,
-        participantB: partB,
+        participantA: canonicalA,
+        participantB: canonicalB,
         votes: [0, 0],
         scores: [0, 0],
         jackpotEnabled: Boolean(config?.jackpotEnabled),
@@ -376,51 +410,18 @@ export async function createPK(roomId: string, config: any, user: any) {
     if (!targetUserId) throw new RoomPKError('Enter User ID of an active user in this room for Personal PK', 400);
 
     const state = await liveState(own);
-    const roomUsers = [
-      ...(state.seats || []).map((s: any) => s.user).filter(Boolean),
-      ...Object.values(state.onlineUsers || {}),
-    ];
-
-    let partA = config?.participantA;
-    if (partA) {
-      const partAId = String(partA.userId || partA.id || partA._id || '');
-      const userA = roomUsers.find((person: any) =>
-        [String(person.userId || ''), String(person.id || ''), String(person._id || ''), String(person.uniqueId || '')]
-          .some(val => val && val.toLowerCase() === partAId.toLowerCase())
-      );
-      if (userA) {
-        partA = {
-          id: String(userA.userId || userA._id || userA.id),
-          _id: String(userA._id || userA.id),
-          userId: String(userA.userId || userA._id || userA.id),
-          name: userA.name || partA.name || 'Participant A',
-          avatar: userA.avatar || userA.image || partA.avatar || '',
-        };
-      }
-    } else {
-      partA = roomSummary(own);
-    }
-
-    const opponent = roomUsers.find((person: any) =>
-      [String(person.userId || ''), String(person.id || ''), String(person._id || ''), String(person.uniqueId || '')]
-        .some(val => val && val.toLowerCase() === targetUserId.toLowerCase())
-    );
-    if (!opponent && !config?.participantB) throw new RoomPKError('User must be in the same room for Personal PK', 400);
-
-    const opponentActorId = String(opponent?._id || opponent?.id || config?.participantB?._id || config?.participantB?.id || '');
-    const opponentUserId = String(opponent?.userId || opponentActorId || config?.participantB?.userId);
-    const partAUserId = String(partA.userId || partA.id || partA._id || '');
-    if (partAUserId && (partAUserId === opponentUserId || String(partA._id || partA.id) === opponentActorId)) {
+    const roomUsers = liveMembers(state);
+    const rawA = config?.participantA?.userId || config?.participantA?.id || config?.participantA?._id;
+    const rawB = config?.participantB?.userId || config?.participantB?.id || config?.participantB?._id || targetUserId;
+    const userA = memberForId(roomUsers, rawA);
+    const userB = memberForId(roomUsers, rawB);
+    if (!userA || !userB) throw new RoomPKError('Both Personal PK participants must be in the same room', 400);
+    const partA = pkParticipant(userA);
+    const partB = pkParticipant(userB);
+    if (partA.userId === partB.userId || partA._id === partB._id) {
       throw new RoomPKError('Both PK participants must be different users', 400);
     }
-
-    const partB = {
-      id: opponentUserId,
-      _id: opponentActorId,
-      userId: opponentUserId,
-      name: opponent?.name || config?.participantB?.name || 'Opponent',
-      avatar: opponent?.avatar || opponent?.image || config?.participantB?.avatar || '',
-    };
+    const opponentUserId = partB.userId;
 
     try {
       const match = await RoomPK.create({
@@ -474,46 +475,22 @@ export async function createPK(roomId: string, config: any, user: any) {
       throw new RoomPKError('Team Gift PK requires at least one participant on both Yellow Team and Blue Team', 400);
     }
 
-    const teamAIds = new Set(rawTeamA.map((m: any) => String(m.userId || m.id || m._id)));
-    const teamBIds = new Set(rawTeamB.map((m: any) => String(m.userId || m.id || m._id)));
-
-    // Prevent duplicate membership across teams
-    for (const id of teamAIds) {
-      if (teamBIds.has(id)) {
-        throw new RoomPKError('A participant cannot be on both Yellow Team and Blue Team', 400);
-      }
-    }
-
     const state = await liveState(own);
-    const roomUsers = [
-      ...(state.seats || []).map((s: any) => s.user).filter(Boolean),
-      ...Object.values(state.onlineUsers || {}),
-    ];
-    const isUserInRoom = (uid: unknown) =>
-      roomUsers.some((u: any) => [u.userId, u.id, u._id].map(String).includes(String(uid)));
-
-    for (const id of [...Array.from(teamAIds), ...Array.from(teamBIds)]) {
-      if (!isUserInRoom(id)) {
-        throw new RoomPKError(`Participant ${String(id)} must be inside the room for Team PK`, 400);
-      }
+    const roomUsers = liveMembers(state);
+    const canonicalizeTeam = (rawTeam: any[]) => rawTeam.map(member => {
+      const found = memberForId(roomUsers, member?.userId || member?.id || member?._id);
+      if (!found) throw new RoomPKError('Every Team PK member must be inside this room', 400);
+      const seatIndex = (state.seats || []).findIndex((seat: any) => seat?.user && memberForId([seat.user], member?.userId || member?.id || member?._id));
+      return pkParticipant(found, seatIndex);
+    });
+    const cleanTeamA = canonicalizeTeam(rawTeamA);
+    const cleanTeamB = canonicalizeTeam(rawTeamB);
+    const allMemberIds = new Set<string>();
+    for (const member of [...cleanTeamA, ...cleanTeamB]) {
+      const aliases = [member.userId, member._id, member.id].filter(Boolean).map(String);
+      if (aliases.some(id => allMemberIds.has(id))) throw new RoomPKError('A participant cannot be on both teams', 400);
+      aliases.forEach(id => allMemberIds.add(id));
     }
-
-    const cleanTeamA = rawTeamA.map((m: any) => ({
-      userId: String(m.userId || m.id),
-      _id: String(m._id || m.id || m.userId),
-      name: m.name || 'Member',
-      avatar: m.avatar || m.image || '',
-      seatIndex: Number(m.seatIndex ?? -1),
-      score: 0,
-    }));
-    const cleanTeamB = rawTeamB.map((m: any) => ({
-      userId: String(m.userId || m.id),
-      _id: String(m._id || m.id || m.userId),
-      name: m.name || 'Member',
-      avatar: m.avatar || m.image || '',
-      seatIndex: Number(m.seatIndex ?? -1),
-      score: 0,
-    }));
 
     try {
       const match = await RoomPK.create({
@@ -599,6 +576,11 @@ export async function votePK(roomId: string, side: number, user: any) {
 
   if (!match) throw new RoomPKError('No active Vote PK session in this room', 404);
 
+  const state = await liveState(own);
+  if (!memberForId(liveMembers(state), voterActorId)) {
+    throw new RoomPKError('You must be inside the room to vote in this PK battle', 403);
+  }
+
   // Enforce 1 vote per user via RoomPKVote unique compound index { pkId, voterId }
   try {
     await RoomPKVote.create({
@@ -643,10 +625,18 @@ export async function respondPK(id: string, roomId: string, decision: string, us
     const match = await RoomPK.findById(id).lean() as any;
     if (!match || !match.isOpen) throw new RoomPKError('This PK session is no longer active', 409);
 
-    const isHost = currentActorId === match.invitedBy || ownerId(own) === currentActorId;
+    const ownRoomId = normalizePKRoomId(own.channelName);
+    if (!match.roomIds?.map(normalizePKRoomId).includes(ownRoomId)) {
+      throw new RoomPKError('This room is not part of the PK session', 403);
+    }
+    requireOwner(own, user);
+    const invitedByCurrentUser = currentActorId === String(match.invitedBy || '');
+    const invitedRoom = normalizePKRoomId(match.roomIds?.[1]);
 
     if (decision === 'cancel') {
-      if (!isHost) throw new RoomPKError('Only the room host can cancel the PK', 403);
+      if (match.status === 'invited' && !invitedByCurrentUser && ownRoomId !== invitedRoom) {
+        throw new RoomPKError('Only the inviting host can cancel a pending PK invitation', 403);
+      }
       const changed = await RoomPK.findOneAndUpdate(
         { _id: id, isOpen: true },
         { $set: { status: 'cancelled', isOpen: false, finishedAt: new Date() } },
@@ -659,6 +649,9 @@ export async function respondPK(id: string, roomId: string, decision: string, us
 
     if (match.status !== 'invited') throw new RoomPKError('This PK invitation has already been accepted or finished', 409);
 
+    if (ownRoomId !== invitedRoom) {
+      throw new RoomPKError('Only the invited room host can accept or decline this PK', 403);
+    }
     if (decision === 'accept') {
       const now = Date.now();
       if (new Date(match.inviteExpiresAt).getTime() <= now) throw new RoomPKError('PK invitation expired', 409);
@@ -691,9 +684,12 @@ export async function currentPK(roomId: string) {
   return pkSnapshot(match?.isOpen ? await refreshPK(String(match._id)) : match);
 }
 
-export async function pkHistory(roomId: string) {
+export async function pkHistory(roomId: string, mode?: string) {
   const room = await resolveRoom(roomId);
-  const matches = await RoomPK.find({ roomIds: normalizePKRoomId(room.channelName), status: 'finished' })
+  const query: any = { roomIds: normalizePKRoomId(room.channelName), status: 'finished' };
+  if (mode === 'room') query.pkMode = 'room';
+  if (mode === 'in_room') query.pkMode = { $in: ['personal', 'team', 'vote'] };
+  const matches = await RoomPK.find(query)
     .sort({ finishedAt: -1 }).limit(20).lean();
   return matches.map(match => pkSnapshot(match));
 }
@@ -753,7 +749,10 @@ export async function matchPK(roomId: string, user: any) {
       targetRoomId: oppEntry.channelName,
       durationSeconds: 600,
     }, user);
-    return await respondPK(String(match.id || match._id), oppEntry.channelName, 'accept', oppEntry.user);
+    if (match) {
+      return await respondPK(String(match.id), oppEntry.channelName, 'accept', oppEntry.user);
+    }
+    return match;
   } else {
     const opponents = await pkOpponents(canonicalId);
     if (opponents.length > 0) {
@@ -776,6 +775,7 @@ export async function matchPK(roomId: string, user: any) {
 
 export async function cancelMatchPK(roomId: string, user: any) {
   const own = await resolveRoom(roomId);
+  requireOwner(own, user);
   const canonicalId = normalizePKRoomId(own.channelName);
   matchingRoomQueue.delete(canonicalId);
   return { status: 'cancelled' };
@@ -804,9 +804,7 @@ export async function capturePKGift(roomId: string, sender: any, receivers: any[
   if (match.pkMode === 'vote') return {};
 
   // Selected gift restriction: if active, only the designated gift contributes to score
-  if (match.selectedGiftId && giftId) {
-    if (String(giftId) !== String(match.selectedGiftId)) return {};
-  }
+  if (match.selectedGiftId && String(giftId || '') !== String(match.selectedGiftId)) return {};
 
   const { getVoiceRoomState } = await import('../sockets/voiceRoomSocket');
   const state = await getVoiceRoomState(canonical);

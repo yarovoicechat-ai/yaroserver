@@ -84,7 +84,13 @@ const RoomSchema = new Schema<IRoom>({
     closedReason: { type: String, default: null },
 }, { timestamps: true });
 
-RoomSchema.index({ ownerId: 1 });
+// A host owns one canonical room. A partial unique index retains historical
+// archived records while preventing a second active room being created from
+// a legacy user-ID route or a double tap/race during room creation.
+RoomSchema.index(
+    { ownerId: 1 },
+    { unique: true, partialFilterExpression: { isArchived: { $ne: true } } }
+);
 RoomSchema.index({ category: 1, isActive: 1 });
 RoomSchema.index({ isPinned: 1, pinnedOrder: 1 });
 RoomSchema.index({ isBanned: 1 });

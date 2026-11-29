@@ -169,42 +169,144 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
     console.warn('[RoomWatch] Web fallback parse notice:', webErr?.message);
   }
 
-  // 3. Fallback to curated real YouTube popular songs (guaranteed real video IDs)
+  // 3. Fallback to comprehensive curated real YouTube popular songs & videos
+  const catalog = [
+    {
+      videoId: 'qyyIqaSaQS0',
+      title: "Haqdar Hoon - Emraan Hashmi & Genelia D'Souza | Sagar Bairagi",
+      thumbnail: 'https://i.ytimg.com/vi/qyyIqaSaQS0/hq720.jpg',
+      channelTitle: 'Sagar Bairagi',
+      duration: '04:48',
+      durationSeconds: 288,
+    },
+    {
+      videoId: 'CEbB9kdu8ng',
+      title: 'GUZARISH (गुज़ारिश) - Satinder Sartaaj | Bhushan Kumar',
+      thumbnail: 'https://i.ytimg.com/vi/CEbB9kdu8ng/hq720.jpg',
+      channelTitle: 'T-Series',
+      duration: '04:51',
+      durationSeconds: 291,
+    },
+    {
+      videoId: 'vRjaGgDsWSo',
+      title: 'Casa Tupka Anthemo | Yo Yo Honey Singh feat. Priyanshi',
+      thumbnail: 'https://i.ytimg.com/vi/vRjaGgDsWSo/hq720.jpg',
+      channelTitle: 'Yo Yo Honey Singh',
+      duration: '03:06',
+      durationSeconds: 186,
+    },
+    {
+      videoId: 'T94PHkuydcw',
+      title: 'Kesariya - Brahmāstra | Ranbir Kapoor, Alia Bhatt | Arijit Singh',
+      thumbnail: 'https://i.ytimg.com/vi/T94PHkuydcw/hq720.jpg',
+      channelTitle: 'Sony Music India',
+      duration: '04:28',
+      durationSeconds: 268,
+    },
+    {
+      videoId: 'BddP6PYo2gs',
+      title: 'Apna Bana Le - Bhediya | Varun Dhawan, Kriti Sanon | Arijit Singh',
+      thumbnail: 'https://i.ytimg.com/vi/BddP6PYo2gs/hq720.jpg',
+      channelTitle: 'Zee Music Company',
+      duration: '04:21',
+      durationSeconds: 261,
+    },
+    {
+      videoId: 'YxWlaYCA8MU',
+      title: 'Chaleya - Jawan | Shah Rukh Khan, Nayanthara | Arijit Singh, Shilpa Rao',
+      thumbnail: 'https://i.ytimg.com/vi/YxWlaYCA8MU/hq720.jpg',
+      channelTitle: 'T-Series',
+      duration: '03:20',
+      durationSeconds: 200,
+    },
+    {
+      videoId: 'ElZfdU54Cp8',
+      title: 'Raataan Lambiyan – Shershaah | Sidharth – Kiara | Tanishk Bagchi | Jubin Nautiyal',
+      thumbnail: 'https://i.ytimg.com/vi/ElZfdU54Cp8/hq720.jpg',
+      channelTitle: 'Sony Music India',
+      duration: '03:50',
+      durationSeconds: 230,
+    },
+    {
+      videoId: 'IltsZZ_gE5g',
+      title: 'O Maahi - Dunki | Shah Rukh Khan, Taapsee Pannu | Pritam, Arijit Singh',
+      thumbnail: 'https://i.ytimg.com/vi/IltsZZ_gE5g/hq720.jpg',
+      channelTitle: 'T-Series',
+      duration: '03:53',
+      durationSeconds: 233,
+    },
+    {
+      videoId: 'k4yXQkGLeAA',
+      title: 'Satranga - ANIMAL | Ranbir Kapoor, Rashmika | Arijit Singh, Shreyas Puranik',
+      thumbnail: 'https://i.ytimg.com/vi/k4yXQkGLeAA/hq720.jpg',
+      channelTitle: 'T-Series',
+      duration: '04:31',
+      durationSeconds: 271,
+    },
+    {
+      videoId: 'kJQP7kiw5Fk',
+      title: 'Despacito - Luis Fonsi ft. Daddy Yankee',
+      thumbnail: 'https://i.ytimg.com/vi/kJQP7kiw5Fk/hq720.jpg',
+      channelTitle: 'Luis Fonsi',
+      duration: '04:41',
+      durationSeconds: 281,
+    },
+    {
+      videoId: 'JGwWNGJdvx8',
+      title: 'Shape of You - Ed Sheeran [Official Video]',
+      thumbnail: 'https://i.ytimg.com/vi/JGwWNGJdvx8/hq720.jpg',
+      channelTitle: 'Ed Sheeran',
+      duration: '04:23',
+      durationSeconds: 263,
+    },
+    {
+      videoId: '2Vv-BfVoq4g',
+      title: 'Perfect - Ed Sheeran [Official Music Video]',
+      thumbnail: 'https://i.ytimg.com/vi/2Vv-BfVoq4g/hq720.jpg',
+      channelTitle: 'Ed Sheeran',
+      duration: '04:39',
+      durationSeconds: 279,
+    },
+    {
+      videoId: 'hT_nvWreIhg',
+      title: 'Counting Stars - OneRepublic',
+      thumbnail: 'https://i.ytimg.com/vi/hT_nvWreIhg/hq720.jpg',
+      channelTitle: 'OneRepublic',
+      duration: '04:19',
+      durationSeconds: 259,
+    },
+    {
+      videoId: '09R8_2nJtjg',
+      title: 'Sugar - Maroon 5',
+      thumbnail: 'https://i.ytimg.com/vi/09R8_2nJtjg/hq720.jpg',
+      channelTitle: 'Maroon 5',
+      duration: '05:01',
+      durationSeconds: 301,
+    },
+    {
+      videoId: 'fJ9rUzIMcZQ',
+      title: 'Bohemian Rhapsody - Queen',
+      thumbnail: 'https://i.ytimg.com/vi/fJ9rUzIMcZQ/hq720.jpg',
+      channelTitle: 'Queen Official',
+      duration: '05:59',
+      durationSeconds: 359,
+    },
+    {
+      videoId: 'dQw4w9WgXcQ',
+      title: 'Never Gonna Give You Up - Rick Astley',
+      thumbnail: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg',
+      channelTitle: 'Rick Astley',
+      duration: '03:33',
+      durationSeconds: 213,
+    },
+  ];
+
+  const filtered = q
+    ? catalog.filter(c => c.title.toLowerCase().includes(q.toLowerCase()) || c.channelTitle.toLowerCase().includes(q.toLowerCase()))
+    : catalog;
+
   return {
-    items: [
-      {
-        videoId: 'qyyIqaSaQS0',
-        title: "Haqdar Hoon - Emraan Hashmi & Genelia D'Souza | Sagar Bairagi",
-        thumbnail: 'https://i.ytimg.com/vi/qyyIqaSaQS0/hq720.jpg',
-        channelTitle: 'Sagar Bairagi',
-        duration: '04:48',
-        durationSeconds: 288,
-      },
-      {
-        videoId: 'CEbB9kdu8ng',
-        title: 'GUZARISH (गुज़ारिश) - Satinder Sartaaj | Bhushan Kumar',
-        thumbnail: 'https://i.ytimg.com/vi/CEbB9kdu8ng/hq720.jpg',
-        channelTitle: 'T-Series',
-        duration: '04:51',
-        durationSeconds: 291,
-      },
-      {
-        videoId: 'vRjaGgDsWSo',
-        title: 'Casa Tupka Anthemo | Yo Yo Honey Singh feat. Priyanshi',
-        thumbnail: 'https://i.ytimg.com/vi/vRjaGgDsWSo/hq720.jpg',
-        channelTitle: 'Yo Yo Honey Singh',
-        duration: '03:06',
-        durationSeconds: 186,
-      },
-      {
-        videoId: 'dQw4w9WgXcQ',
-        title: 'Never Gonna Give You Up - Rick Astley',
-        thumbnail: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg',
-        channelTitle: 'Rick Astley',
-        duration: '03:33',
-        durationSeconds: 213,
-      },
-    ],
+    items: filtered.length > 0 ? filtered : catalog,
   };
 }
 

@@ -125,6 +125,15 @@ export const sendPushNotification = async (
       ...(payload.data?.type === 'room_open' ? { apns: { payload: { aps: { sound: 'default' } } } } : {}),
     };
 
+    if (payload.data?.type === 'message') {
+      // Android must let the headless handler display Reply/Mark as read actions.
+      delete message.notification;
+      delete message.android!.notification;
+      message.apns = { headers: { 'apns-priority': '10' }, payload: { aps: {
+        alert: { title: payload.title, body: payload.body }, sound: 'default', contentAvailable: true,
+      } } };
+    }
+
     const response = await admin.messaging().sendEachForMulticast(message);
 
     if (response.failureCount > 0) {

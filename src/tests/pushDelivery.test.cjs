@@ -77,3 +77,16 @@ test('call and room tokens use bounded duration even with enormous balances', as
  await AgoraTokenService.generateRoomToken('room',123);
  for(const args of calls) {assert.equal(args[5],86400);assert.equal(args[6],86400);}
 });
+
+
+test('chat push is high-priority data-only on Android so the app supplies reply actions', async () => {
+  let sent;
+  const push = load('../utils/pushNotification.ts', { 'firebase-admin': { apps: [{}], messaging: () => ({ sendEachForMulticast: async message => { sent = message; return { successCount: 1, failureCount: 0, responses: [] }; } }) } });
+  await push.sendPushNotification(['fake-test-token'], { title: 'Sender', body: 'Hello', data: { type: 'message', conversationId: 'conversation', messageId: 'message' } });
+  assert.equal(sent.notification, undefined);
+  assert.equal(sent.android.notification, undefined);
+  assert.equal(sent.android.priority, 'high');
+  assert.equal(sent.data.type, 'message');
+  assert.equal(sent.data.messageId, 'message');
+  assert.equal(sent.apns.payload.aps.alert.body, 'Hello');
+});

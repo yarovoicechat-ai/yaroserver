@@ -4,7 +4,7 @@ import { User } from '../models/user.model';
 import { atomic } from '../economy/service';
 import { hostedChatCost } from '../utils/chatPricing';
 
-export async function sendPricedChatMessage(input: { senderId: string; receiverId: string; conversationId: string; content: string; requestId: string }) {
+export async function sendPricedChatMessage(input: { senderId: string; receiverId: string; conversationId: string; content: string; requestId: string; replyTo?: any }) {
   return atomic(async session => {
     const existing = await Message.findOne({ sender: input.senderId, requestId: input.requestId }).session(session).lean();
     if (existing) {
@@ -23,7 +23,7 @@ export async function sendPricedChatMessage(input: { senderId: string; receiverI
       diamonds = Number(wallet.diamonds);
     }
     const [message] = await Message.create([{ conversationId: input.conversationId, sender: input.senderId, receiver: input.receiverId,
-      content: input.content, type: 'text', requestId: input.requestId, diamondsCharged: cost }], { session });
+      content: input.content, type: 'text', requestId: input.requestId, diamondsCharged: cost, replyTo: input.replyTo || null }], { session });
     const conversation = await Conversation.updateOne({ _id: input.conversationId, participants: { $all: [sender._id, receiver._id] } }, { $set: { lastMessage: message._id } }, { session });
     if (!conversation.matchedCount) throw Error('Conversation unavailable');
     return { message: message.toObject(), duplicate: false, diamonds, coins: Number(sender.coins || 0), cost };
