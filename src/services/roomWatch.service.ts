@@ -118,7 +118,63 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
     }
   }
 
-  // 2. High-reliability Web Fallback (Scrapes actual YouTube Search results from official ytInitialData)
+  // 2. YouTube Continuation Pagination
+  if (pageToken) {
+    try {
+      const pageRes = await axios.post('https://www.youtube.com/youtubei/v1/search', {
+        continuation: pageToken,
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20231201.00.00',
+            hl: 'en',
+            gl: 'IN',
+          },
+        },
+      }, {
+        timeout: 9000,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        },
+      });
+      const data = pageRes.data;
+      const actions = data?.onResponseReceivedCommands || [];
+      const results: any[] = [];
+      let newNextToken = '';
+      for (const act of actions) {
+        const items = act?.appendContinuationItemsAction?.continuationItems || [];
+        for (const it of items) {
+          const vr = it?.itemSectionRenderer?.contents?.[0]?.videoRenderer || it?.videoRenderer;
+          if (vr && vr.videoId) {
+            const vid = vr.videoId;
+            const title = vr.title?.runs?.[0]?.text || vr.title?.simpleText || 'YouTube Video';
+            const channel = vr.ownerText?.runs?.[0]?.text || 'YouTube Channel';
+            const duration = vr.lengthText?.simpleText || '03:30';
+            const durSec = parseDurationSeconds(duration);
+            const thumbs = vr.thumbnail?.thumbnails || [];
+            const thumbnail = thumbs.length > 0 ? thumbs[thumbs.length - 1].url : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+            results.push({
+              videoId: vid,
+              title,
+              thumbnail,
+              channelTitle: channel,
+              duration,
+              durationSeconds: durSec > 0 ? durSec : 210,
+            });
+          }
+          const cont = it?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+          if (cont) newNextToken = cont;
+        }
+      }
+      if (results.length > 0) {
+        return { items: results, nextPageToken: newNextToken };
+      }
+    } catch (e: any) {
+      console.warn('[RoomWatch] Continuation search notice:', e?.message);
+    }
+  }
+
+  // 3. High-reliability Web Fallback (Scrapes actual YouTube Search results from official ytInitialData)
   try {
     const webUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
     const webRes = await axios.get(webUrl, {
@@ -134,11 +190,14 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
     if (match && match[1]) {
       const data = JSON.parse(match[1]);
       const results: any[] = [];
+      let nextPageToken = '';
       const contents =
         data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
 
       for (const sec of contents) {
         for (const item of sec?.itemSectionRenderer?.contents || []) {
+          const continuation = item?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+          if (continuation) nextPageToken = continuation;
           const vr = item?.videoRenderer;
           if (vr && vr.videoId) {
             const vid = vr.videoId;
@@ -162,7 +221,7 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
       }
 
       if (results.length > 0) {
-        return { items: results };
+        return { items: results, nextPageToken };
       }
     }
   } catch (webErr: any) {

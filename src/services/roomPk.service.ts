@@ -36,15 +36,36 @@ async function resolveRoom(value: unknown): Promise<any> {
 
 function ownerId(room: any) { return String(room.ownerId?._id || room.ownerId || ''); }
 function actorId(user: any) { return String(user?.id || user?._id || ''); }
-function requireOwner(room: any, user: any) {
+async function requireOwner(room: any, user: any) {
   const currentActor = actorId(user);
   if (!currentActor) throw new RoomPKError('Authentication required to manage PK', 401);
-  const isDirectOwner = ownerId(room) === currentActor;
-  const isSystemAdmin = ['admin', 'owner', 'root', 'superAdmin', 'super_admin'].includes(String(user?.role || ''));
-  const isRoomAdmin = Array.isArray(room.admins) && room.admins.some((a: any) => String(a?._id || a) === currentActor);
-  if (!isDirectOwner && !isSystemAdmin && !isRoomAdmin) {
-    throw new RoomPKError('Only the room owner or authorized room admin can manage its PK', 403);
-  }
+  const userIds = [
+    currentActor,
+    String(user?.userId || ''),
+    String(user?.id || ''),
+    String(user?._id || ''),
+  ].filter(Boolean);
+
+  const isDirectOwner = userIds.includes(ownerId(room));
+  const isSystemAdmin = ['admin', 'owner', 'root', 'superadmin', 'super_admin'].includes(String(user?.role || '').toLowerCase());
+  const isRoomAdmin = Array.isArray(room.admins) && room.admins.some((a: any) => userIds.includes(String(a?._id || a?.userId || a)));
+
+  if (isDirectOwner || isSystemAdmin || isRoomAdmin) return;
+
+  // Also check dynamic room admins in Redis Voice Room State
+  try {
+    const { getVoiceRoomState } = await import('../sockets/voiceRoomSocket');
+    const roomId = normalizePKRoomId(room.channelName || room._id);
+    const state = await getVoiceRoomState(roomId);
+    if (state && Array.isArray(state.admins)) {
+      const stateAdmins = state.admins.map(String);
+      if (userIds.some((uid) => stateAdmins.includes(uid))) {
+        return; // Room Admin authorized!
+      }
+    }
+  } catch (_) {}
+
+  throw new RoomPKError('Only the room owner or authorized room admin can manage its PK', 403);
 }
 
 function roomSummary(room: any) {
@@ -319,7 +340,7 @@ async function releaseExpiredRooms(roomIds: string[]) {
  */
 export async function createPK(roomId: string, config: any, user: any) {
   const own = await resolveRoom(roomId);
-  requireOwner(own, user);
+  await requireOwner(own, user);
 
   const durationSec = Number(config?.durationSeconds || 300);
   const validDuration = VALID_PK_DURATIONS.includes(durationSec) ? durationSec : 300;
@@ -629,7 +650,7 @@ export async function respondPK(id: string, roomId: string, decision: string, us
     if (!match.roomIds?.map(normalizePKRoomId).includes(ownRoomId)) {
       throw new RoomPKError('This room is not part of the PK session', 403);
     }
-    requireOwner(own, user);
+    await requireOwner(own, user);
     const invitedByCurrentUser = currentActorId === String(match.invitedBy || '');
     const invitedRoom = normalizePKRoomId(match.roomIds?.[1]);
 
@@ -723,7 +744,7 @@ const matchingRoomQueue = new Map<string, MatchingRoomQueueEntry>();
 
 export async function matchPK(roomId: string, user: any) {
   const own = await resolveRoom(roomId);
-  requireOwner(own, user);
+  await requireOwner(own, user);
   const canonicalId = normalizePKRoomId(own.channelName);
 
   const now = Date.now();
@@ -775,7 +796,7 @@ export async function matchPK(roomId: string, user: any) {
 
 export async function cancelMatchPK(roomId: string, user: any) {
   const own = await resolveRoom(roomId);
-  requireOwner(own, user);
+  await requireOwner(own, user);
   const canonicalId = normalizePKRoomId(own.channelName);
   matchingRoomQueue.delete(canonicalId);
   return { status: 'cancelled' };

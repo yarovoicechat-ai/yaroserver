@@ -243,10 +243,10 @@ app.use("/api/rooms", voiceClubRoutes);
 app.use("/api/v1/rooms", voiceClubRoutes);
 
 // Direct YouTube Watch Together search routes (without nested prefixes)
-app.get("/api/youtube/search", searchYouTubeController);
-app.get("/api/v1/youtube/search", searchYouTubeController);
-app.get("/api/voice-club/youtube/search", searchYouTubeController);
-app.get("/api/v1/voice-club/youtube/search", searchYouTubeController);
+app.get("/api/youtube/search", verifyToken, searchYouTubeController);
+app.get("/api/v1/youtube/search", verifyToken, searchYouTubeController);
+app.get("/api/voice-club/youtube/search", verifyToken, searchYouTubeController);
+app.get("/api/v1/voice-club/youtube/search", verifyToken, searchYouTubeController);
 
 app.use("/api/youtube", voiceClubRoutes);
 app.use("/api/v1/youtube", voiceClubRoutes);
