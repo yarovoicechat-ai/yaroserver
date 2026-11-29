@@ -912,9 +912,16 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         };
       }
 
+      // On room join/rejoin, clear any leftover mute for this user so they do not stay permanently muted
+      state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== String(userData.userId));
+      state.seats = state.seats.map((seat) =>
+        String(seat.user?.userId || '') === String(userData.userId)
+          ? { ...seat, isMuted: false }
+          : seat,
+      );
+
       if (isGlobalManager) {
         state.bannedChatUsers = (state.bannedChatUsers || []).filter((id) => String(id) !== String(userData.userId));
-        state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== String(userData.userId));
         state.seats = state.seats.map((seat) =>
           String(seat.user?.userId || '') === String(userData.userId)
             ? { ...seat, isMuted: false, isLocked: false }
@@ -1195,8 +1202,28 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         socket.emit("voice_room:error", { message: "Global room managers cannot be muted by other room users" });
         return;
       }
-      const isForceMuted = Boolean(!isProtectedManager && targetUserId && state.mutedUsers?.includes(targetUserId));
-      const nextMuted = isForceMuted ? true : Boolean(data.isMuted);
+      let nextMuted: boolean;
+      if (isModerator) {
+        nextMuted = Boolean(data.isMuted);
+        if (!nextMuted) {
+          // Moderator explicitly unmuting this user
+          state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== targetUserId);
+        } else if (targetUserId && !isProtectedManager) {
+          // Moderator explicitly muting this user
+          if (!state.mutedUsers) state.mutedUsers = [];
+          if (!state.mutedUsers.includes(targetUserId)) {
+            state.mutedUsers.push(targetUserId);
+          }
+        }
+      } else {
+        // User toggling their own mic
+        const isForceMuted = Boolean(!isProtectedManager && targetUserId && state.mutedUsers?.includes(targetUserId));
+        if (isForceMuted && !data.isMuted) {
+          socket.emit("voice_room:error", { message: "You were muted by the room host/admin" });
+          return;
+        }
+        nextMuted = Boolean(data.isMuted);
+      }
 
       state.seats[seatIndex].isMuted = nextMuted;
       if (isProtectedManager && isOwnSeat && !nextMuted) {
@@ -1213,7 +1240,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       };
 
       io.to(socketRoomChannel).emit("voice_room:seat_muted", mutePayload);
-      if (isProtectedManager && isOwnSeat && !nextMuted) {
+      if (isModerator || (isProtectedManager && isOwnSeat && !nextMuted)) {
         io.to(socketRoomChannel).emit("voice_room:moderation_state", {
           roomId,
           admins: state.admins || [],
@@ -1632,7 +1659,9 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
 
       const muted = new Set((state.mutedUsers || []).map(String));
-      const isMuted = !muted.has(targetUserId);
+      const isMuted = (data as any)?.isMuted !== undefined
+        ? Boolean((data as any).isMuted)
+        : !muted.has(targetUserId);
       if (isMuted) muted.add(targetUserId);
       else muted.delete(targetUserId);
       state.mutedUsers = Array.from(muted);
@@ -2004,6 +2033,10 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
       if (isOwnerLeaving) {
         state.hostUser = null;
+      }
+
+      if (targetUserId) {
+        state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== String(targetUserId));
       }
 
       await saveVoiceRoomState(state);
