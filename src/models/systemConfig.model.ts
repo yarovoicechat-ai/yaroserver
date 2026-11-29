@@ -5,6 +5,7 @@ export interface ISystemConfig extends Document {
   isFamilyEnabled: boolean;
   isCpEnabled: boolean;
   isInviteEarnEnabled: boolean;
+  isDailyTaskEnabled: boolean;
   storeCategories: string[];
   maintenanceMode: boolean;
   metadata?: Record<string, any>;
@@ -18,6 +19,7 @@ const SystemConfigSchema = new Schema<ISystemConfig>(
     isFamilyEnabled: { type: Boolean, default: true },
     isCpEnabled: { type: Boolean, default: true },
     isInviteEarnEnabled: { type: Boolean, default: false },
+    isDailyTaskEnabled: { type: Boolean, default: true },
     storeCategories: {
       type: [String],
       default: [

@@ -26,6 +26,7 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
       isFamilyEnabled: config?.isFamilyEnabled ?? true,
       isCpEnabled: config?.isCpEnabled ?? true,
       isInviteEarnEnabled: config?.isInviteEarnEnabled ?? false,
+      isDailyTaskEnabled: config?.isDailyTaskEnabled ?? true,
       maintenanceMode: config?.maintenanceMode ?? false,
       storeCategories: config?.storeCategories || [],
     });
@@ -34,16 +35,20 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
 
 export const updateAppConfig = async (req: Request, res: Response) => {
   try {
-    const { isFamilyEnabled, isCpEnabled, isInviteEarnEnabled, maintenanceMode, metadata, feature, enabled } = req.body;
+    const { isFamilyEnabled, isCpEnabled, isInviteEarnEnabled, isDailyTaskEnabled, maintenanceMode, metadata, feature, enabled } = req.body;
     const update: any = {};
     if (feature === 'family') update.isFamilyEnabled = Boolean(enabled);
     if (feature === 'cp') update.isCpEnabled = Boolean(enabled);
     if (feature === 'inviteEarn' || feature === 'invite' || feature === 'isInviteEarnEnabled') {
       update.isInviteEarnEnabled = Boolean(enabled);
     }
+    if (feature === 'dailyTask' || feature === 'dailyTasks' || feature === 'isDailyTaskEnabled') {
+      update.isDailyTaskEnabled = Boolean(enabled);
+    }
     if (isFamilyEnabled !== undefined) update.isFamilyEnabled = Boolean(isFamilyEnabled);
     if (isCpEnabled !== undefined) update.isCpEnabled = Boolean(isCpEnabled);
     if (isInviteEarnEnabled !== undefined) update.isInviteEarnEnabled = Boolean(isInviteEarnEnabled);
+    if (isDailyTaskEnabled !== undefined) update.isDailyTaskEnabled = Boolean(isDailyTaskEnabled);
     if (maintenanceMode !== undefined) update.maintenanceMode = Boolean(maintenanceMode);
     if (metadata !== undefined) update.metadata = metadata;
 
