@@ -144,14 +144,18 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
       for (const act of actions) {
         const items = act?.appendContinuationItemsAction?.continuationItems || [];
         for (const it of items) {
-          const vr = it?.itemSectionRenderer?.contents?.[0]?.videoRenderer || it?.videoRenderer;
-          if (vr && vr.videoId) {
-            const vid = vr.videoId;
-            const title = vr.title?.runs?.[0]?.text || vr.title?.simpleText || 'YouTube Video';
-            const channel = vr.ownerText?.runs?.[0]?.text || 'YouTube Channel';
-            const duration = vr.lengthText?.simpleText || '03:30';
+          const cont = it?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+          if (cont) newNextToken = cont;
+
+          // 1. Single videoRenderer directly on item
+          const directVr = it?.videoRenderer;
+          if (directVr && directVr.videoId) {
+            const vid = directVr.videoId;
+            const title = directVr.title?.runs?.[0]?.text || directVr.title?.simpleText || 'YouTube Video';
+            const channel = directVr.ownerText?.runs?.[0]?.text || 'YouTube Channel';
+            const duration = directVr.lengthText?.simpleText || '03:30';
             const durSec = parseDurationSeconds(duration);
-            const thumbs = vr.thumbnail?.thumbnails || [];
+            const thumbs = directVr.thumbnail?.thumbnails || [];
             const thumbnail = thumbs.length > 0 ? thumbs[thumbs.length - 1].url : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
             results.push({
               videoId: vid,
@@ -162,8 +166,29 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
               durationSeconds: durSec > 0 ? durSec : 210,
             });
           }
-          const cont = it?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
-          if (cont) newNextToken = cont;
+
+          // 2. Array of videoRenderers inside itemSectionRenderer.contents
+          const sectionContents = it?.itemSectionRenderer?.contents || [];
+          for (const sItem of sectionContents) {
+            const vr = sItem?.videoRenderer;
+            if (vr && vr.videoId) {
+              const vid = vr.videoId;
+              const title = vr.title?.runs?.[0]?.text || vr.title?.simpleText || 'YouTube Video';
+              const channel = vr.ownerText?.runs?.[0]?.text || 'YouTube Channel';
+              const duration = vr.lengthText?.simpleText || '03:30';
+              const durSec = parseDurationSeconds(duration);
+              const thumbs = vr.thumbnail?.thumbnails || [];
+              const thumbnail = thumbs.length > 0 ? thumbs[thumbs.length - 1].url : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+              results.push({
+                videoId: vid,
+                title,
+                thumbnail,
+                channelTitle: channel,
+                duration,
+                durationSeconds: durSec > 0 ? durSec : 210,
+              });
+            }
+          }
         }
       }
       if (results.length > 0) {
@@ -195,6 +220,9 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
         data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
 
       for (const sec of contents) {
+        const topCont = sec?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+        if (topCont) nextPageToken = topCont;
+
         for (const item of sec?.itemSectionRenderer?.contents || []) {
           const continuation = item?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
           if (continuation) nextPageToken = continuation;
