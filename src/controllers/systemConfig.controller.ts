@@ -35,6 +35,16 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
       seatMicOptions: config?.seatMicOptions || [],
       seatLockOptions: config?.seatLockOptions || [],
       roomThemeOptions: config?.roomThemeOptions || [],
+      dailyCheckinRewards: config?.dailyCheckinRewards || [
+        { day: 1, reward: 50, rewardType: 'coins', label: 'Day 1', icon: 'coin', isBig: false },
+        { day: 2, reward: 100, rewardType: 'coins', label: 'Day 2', icon: 'coin', isBig: false },
+        { day: 3, reward: 150, rewardType: 'coins', label: 'Day 3', icon: 'gift', isBig: false },
+        { day: 4, reward: 200, rewardType: 'coins', label: 'Day 4', icon: 'coin', isBig: false },
+        { day: 5, reward: 300, rewardType: 'coins', label: 'Day 5', icon: 'star', isBig: false },
+        { day: 6, reward: 400, rewardType: 'coins', label: 'Day 6', icon: 'coin', isBig: false },
+        { day: 7, reward: 1000, rewardType: 'coins', label: 'Day 7', icon: 'crown', isBig: true },
+      ],
+      dailyTasksList: config?.dailyTasksList || [],
     });
   } catch (err: any) { return sendResponse(res, 500, false, 'Failed to fetch app configuration'); }
 };
@@ -46,6 +56,7 @@ export const updateAppConfig = async (req: Request, res: Response) => {
       maintenanceMode, metadata, feature, enabled,
       defaultSeatMicImage, defaultSeatLockImage, defaultRoomThemeImage,
       seatMicOptions, seatLockOptions, roomThemeOptions,
+      dailyCheckinRewards, dailyTasksList,
     } = req.body;
     const update: any = {};
     if (feature === 'family') update.isFamilyEnabled = Boolean(enabled);
@@ -67,6 +78,8 @@ export const updateAppConfig = async (req: Request, res: Response) => {
     if (Array.isArray(seatMicOptions)) update.seatMicOptions = seatMicOptions;
     if (Array.isArray(seatLockOptions)) update.seatLockOptions = seatLockOptions;
     if (Array.isArray(roomThemeOptions)) update.roomThemeOptions = roomThemeOptions;
+    if (Array.isArray(dailyCheckinRewards)) update.dailyCheckinRewards = dailyCheckinRewards;
+    if (Array.isArray(dailyTasksList)) update.dailyTasksList = dailyTasksList;
     if (metadata !== undefined) update.metadata = metadata;
 
     const config = await SystemConfig.findOneAndUpdate(

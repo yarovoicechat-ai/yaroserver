@@ -15,6 +15,25 @@ export interface ISystemConfig extends Document {
   seatMicOptions?: Array<{ id: string; name: string; url: string }>;
   seatLockOptions?: Array<{ id: string; name: string; url: string }>;
   roomThemeOptions?: Array<{ id: string; name: string; url: string }>;
+  dailyCheckinRewards?: Array<{
+    day: number;
+    reward: number;
+    rewardType?: string;
+    label?: string;
+    icon?: string;
+    isBig?: boolean;
+  }>;
+  dailyTasksList?: Array<{
+    id: string;
+    title: string;
+    desc?: string;
+    day?: number;
+    category?: string;
+    type?: string;
+    reward: number;
+    target: number;
+    isActive?: boolean;
+  }>;
   updatedAt: Date;
   createdAt: Date;
 }
@@ -50,6 +69,51 @@ const SystemConfigSchema = new Schema<ISystemConfig>(
     seatMicOptions: { type: Array, default: [] },
     seatLockOptions: { type: Array, default: [] },
     roomThemeOptions: { type: Array, default: [] },
+    dailyCheckinRewards: {
+      type: [
+        {
+          day: { type: Number, required: true },
+          reward: { type: Number, required: true },
+          rewardType: { type: String, default: 'coins' },
+          label: { type: String, default: '' },
+          icon: { type: String, default: 'coin' },
+          isBig: { type: Boolean, default: false },
+        },
+      ],
+      default: [
+        { day: 1, reward: 50, rewardType: 'coins', label: 'Day 1', icon: 'coin', isBig: false },
+        { day: 2, reward: 100, rewardType: 'coins', label: 'Day 2', icon: 'coin', isBig: false },
+        { day: 3, reward: 150, rewardType: 'coins', label: 'Day 3', icon: 'gift', isBig: false },
+        { day: 4, reward: 200, rewardType: 'coins', label: 'Day 4', icon: 'coin', isBig: false },
+        { day: 5, reward: 300, rewardType: 'coins', label: 'Day 5', icon: 'star', isBig: false },
+        { day: 6, reward: 400, rewardType: 'coins', label: 'Day 6', icon: 'coin', isBig: false },
+        { day: 7, reward: 1000, rewardType: 'coins', label: 'Day 7', icon: 'crown', isBig: true },
+      ],
+    },
+    dailyTasksList: {
+      type: [
+        {
+          id: { type: String, required: true },
+          title: { type: String, required: true },
+          desc: { type: String, default: '' },
+          day: { type: Number, default: 0 },
+          category: { type: String, default: 'Daily' },
+          type: { type: String, default: 'coins' },
+          reward: { type: Number, default: 50 },
+          target: { type: Number, default: 1 },
+          isActive: { type: Boolean, default: true },
+        },
+      ],
+      default: [
+        { id: '1', title: 'Complete a 5-minute Live Stream', desc: 'Go live in a room for 5 minutes', day: 1, category: 'Daily', type: 'coins', reward: 150, target: 1, isActive: true },
+        { id: '2', title: 'Gift 5 different hosts in a single day', desc: 'Send gifts to 5 unique hosts', day: 2, category: 'Daily', type: 'coins', reward: 250, target: 5, isActive: true },
+        { id: '3', title: 'Stay on mic for 10 minutes', desc: 'Sit on room mic and talk', day: 3, category: 'Daily', type: 'coins', reward: 100, target: 10, isActive: true },
+        { id: '4', title: 'Send 10 messages in room chat', desc: 'Chat actively in any voice room', day: 4, category: 'Daily', type: 'coins', reward: 80, target: 10, isActive: true },
+        { id: '5', title: 'Follow 3 new friends', desc: 'Expand your social network', day: 5, category: 'Daily', type: 'coins', reward: 120, target: 3, isActive: true },
+        { id: '6', title: 'Share room link with friends', desc: 'Invite friends to join room', day: 6, category: 'Daily', type: 'coins', reward: 200, target: 1, isActive: true },
+        { id: '7', title: 'Login 7 consecutive days', desc: 'Claim all 7 days streak', day: 7, category: 'Weekly', type: 'coins', reward: 500, target: 7, isActive: true },
+      ],
+    },
     metadata: { type: Schema.Types.Mixed, default: {} },
   },
   { timestamps: true }
