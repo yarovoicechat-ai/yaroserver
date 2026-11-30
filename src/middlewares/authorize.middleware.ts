@@ -11,16 +11,23 @@ export interface AuthRequest extends Request {
     role: "countryManager" | "stateManager" | "bdLeader" | "bd" | "owner" | "operator" | "superAdmin" | "admin" | "agency" | "coinSeller" | "customerSupport" | "host" | "user";
     userId: number;
     id: Types.ObjectId;
+    _id?: any;
     name: string;
     gender: string;
     coins: number;
     diamonds: number;
+    beans?: number;
     userName: string;
     isUserName: boolean;
     image: string;
     meethiId?: string;
     employeeCode?: string;
     orgId?: any;
+    agencyId?: any;
+    isAgency?: boolean;
+    isHost?: boolean;
+    hostStatus?: string;
+    isGlobalRoomManager?: boolean;
   };
 }
 
@@ -103,16 +110,23 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
       role: (user.role ?? "user") as any,
       userId: user.userId,
       id: user.id,
+      _id: user._id,
       name: user.name as any,
       gender: user?.gender as any,
       coins: user?.coins || 0,
       diamonds: user?.diamonds || 0,
+      beans: user?.beans || 0,
       userName: user?.userName as any,
       isUserName: user?.isUserName as any,
       image: user?.image as string,
       meethiId: user?.meethiId as string,
       employeeCode: user?.employeeCode as string,
-      orgId: (user as any).orgId
+      orgId: (user as any).orgId,
+      agencyId: user.agencyId,
+      isAgency: user.isAgency,
+      isHost: user.isHost,
+      hostStatus: user.hostStatus,
+      isGlobalRoomManager: (user as any).isGlobalRoomManager
     };
 
     req.user = originalUser;
