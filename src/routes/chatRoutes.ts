@@ -9,6 +9,7 @@ import {
   deleteMessageController,
   deleteConversationController,
   createConversationController,
+  shareToInboxController,
 } from "../controllers/chatController";
 
 const router = Router();
@@ -16,6 +17,9 @@ const router = Router();
 // Send a message
 router.post("/send", verifyToken, sendMessageController);
 router.post("/send-message", verifyToken, sendMessageController);
+
+// Share room or user profile to Yaro Inbox
+router.post("/share", verifyToken, shareToInboxController);
 
 // Get messages of a conversation
 router.get("/messages", verifyToken, getMessagesController);

@@ -6,13 +6,21 @@ export interface IMessage extends Document {
   sender: mongoose.Types.ObjectId;
   receiver: mongoose.Types.ObjectId;
   content: string;
-  type: "text" | "image" | "video" | "audio" | "file";
+  type: "text" | "image" | "video" | "audio" | "file" | "share";
   status: "sent" | "delivered" | "seen";
   createdAt: Date;
   updatedAt: Date;
   requestId?: string;
   diamondsCharged?: number;
   replyTo?: any;
+  shareData?: {
+    kind: 'room' | 'user';
+    id: string;
+    name: string;
+    image?: string;
+    title?: string;
+    url?: string;
+  };
 }
 
 // Schema
@@ -39,9 +47,10 @@ const messageSchema = new Schema<IMessage>(
     replyTo: { type: Schema.Types.Mixed, default: null },
     type: {
       type: String,
-      enum: ["text", "image", "video", "audio", "file"],
+      enum: ["text", "image", "video", "audio", "file", "share"],
       default: "text",
     },
+    shareData: { type: Schema.Types.Mixed, default: null },
     status: {
       type: String,
       enum: ["sent", "delivered", "seen"],

@@ -11,15 +11,37 @@ export const getPublicShare = async (req: Request, res: Response) => {
   }
   try {
     res.setHeader('Cache-Control', 'public, max-age=60');
+    const makeAbsoluteImageUrl = (url?: string) => {
+      if (!url || typeof url !== 'string') return 'https://yaroapp.in/default-avatar.webp';
+      const trimmed = url.trim();
+      if (/^https?:\/\//i.test(trimmed)) return trimmed;
+      if (trimmed.startsWith('/')) return `https://api.yaroapp.in${trimmed}`;
+      return `https://api.yaroapp.in/uploads/${trimmed}`;
+    };
+
     if (req.params.kind === 'room') {
+      const isNum = !isNaN(Number(id));
       const room = await Room.findOne({
         isBanned: { $ne: true },
-        $or: [{ channelName: id }, ...(Types.ObjectId.isValid(id) ? [{ _id: id }] : [])],
-      }).select('title channelName coverImage ownerId isActive').lean();
+        $or: [
+          { channelName: id },
+          ...(isNum ? [{ roomId: Number(id) }, { channelName: String(id) }] : []),
+          ...(Types.ObjectId.isValid(id) ? [{ _id: id }] : []),
+        ],
+      }).select('title channelName coverImage ownerId isActive roomId').lean();
       if (!room) return res.status(404).json({ success: false });
       const owner = await User.findById(room.ownerId).select('name image').lean();
-      return res.json({ success: true, data: { kind: 'room', id: room.channelName,
-        name: room.title, image: room.coverImage || owner?.image || '', isActive: room.isActive } });
+      const rawImage = room.coverImage || owner?.image || '';
+      return res.json({
+        success: true,
+        data: {
+          kind: 'room',
+          id: room.channelName || String((room as any).roomId || id),
+          name: room.title || 'Yaro Voice Room',
+          image: makeAbsoluteImageUrl(rawImage),
+          isActive: room.isActive,
+        },
+      });
     }
     if (!/^\d+$/.test(id) && !Types.ObjectId.isValid(id)) return res.status(404).json({ success: false });
     const user = await User.findOne({ isDeleted: { $ne: true }, isBlocked: { $ne: true },
@@ -27,9 +49,17 @@ export const getPublicShare = async (req: Request, res: Response) => {
         ...(Types.ObjectId.isValid(id) ? [{ _id: id }] : [])],
     }).select('name image userId followersCount visitorsCount').lean();
     if (!user) return res.status(404).json({ success: false });
-    return res.json({ success: true, data: { kind: 'user', id: String(user.userId),
-      name: user.name, image: user.image || '', followers: user.followersCount || 0,
-      visitors: user.visitorsCount || 0 } });
+    return res.json({
+      success: true,
+      data: {
+        kind: 'user',
+        id: String(user.userId),
+        name: user.name || 'Yaro User',
+        image: makeAbsoluteImageUrl(user.image),
+        followers: user.followersCount || 0,
+        visitors: user.visitorsCount || 0,
+      },
+    });
   } catch (_) {
     return res.status(503).json({ success: false });
   }
