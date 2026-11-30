@@ -165,6 +165,9 @@ async function publish(match: any) {
   if (!io || !match) return;
   const snapshot = pkSnapshot(match);
   for (const roomId of match.roomIds) {
+    try {
+      await redis.del(`cache:pk:${roomId}`);
+    } catch (_) {}
     io.to([`voice_room_channel:${roomId}`, `room:${roomId}`]).emit('room_pk:state', snapshot);
   }
 }
@@ -693,6 +696,13 @@ export async function respondPK(id: string, roomId: string, decision: string, us
 }
 
 export async function currentPK(roomId: string) {
+  const normKey = String(roomId || '').trim();
+  const cacheKey = `cache:pk:${normKey}`;
+  try {
+    const cached = await redis.get(cacheKey);
+    if (cached) return JSON.parse(cached);
+  } catch (_) {}
+
   const room = await resolveRoom(roomId);
   const id = normalizePKRoomId(room.channelName);
   const match = await RoomPK.findOne({
@@ -702,7 +712,13 @@ export async function currentPK(roomId: string) {
       { status: 'finished', finishedAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) } },
     ],
   }).sort({ isOpen: -1, createdAt: -1 }).lean() as any;
-  return pkSnapshot(match?.isOpen ? await refreshPK(String(match._id)) : match);
+  const snapshot = pkSnapshot(match?.isOpen ? await refreshPK(String(match._id)) : match);
+
+  try {
+    await redis.set(cacheKey, JSON.stringify(snapshot), 'EX', 3);
+  } catch (_) {}
+
+  return snapshot;
 }
 
 export async function pkHistory(roomId: string, mode?: string) {

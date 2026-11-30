@@ -66,9 +66,9 @@ const chatSocket = (io: Server) => {
         socket.join(`user:${userIdStr}`);
         if (socket.user.userId) socket.join(`user:${socket.user.userId}`);
 
-        // Mark Online in Redis
+        // Mark Online in Redis (with 24hr auto-expiry TTL to prevent Redis memory leak)
         await redis.sadd("online_users", userIdStr);
-        await redis.set(`socket_user:${socket.id}`, userIdStr); // Map socket -> user for disconnect
+        await redis.set(`socket_user:${socket.id}`, userIdStr, "EX", 86400); // Map socket -> user with TTL
 
         console.log(`✅ User connected: ${userIdStr} | Socket: ${socket.id}`);
 

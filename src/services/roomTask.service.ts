@@ -578,7 +578,10 @@ export class RoomTaskService {
       const ownerId = String(room.ownerId);
       if (visitorId === ownerId) return; // Owner entering own room doesn't count as visitor
 
-      const visitorUser = await User.findById(visitorId).select('createdAt');
+      const visitorQuery = mongoose.Types.ObjectId.isValid(visitorId)
+        ? { _id: visitorId }
+        : { userId: Number(visitorId) };
+      const visitorUser = await User.findOne(visitorQuery).select('createdAt');
       const isNewVisitor = Boolean(
         visitorUser?.createdAt &&
           Date.now() - new Date(visitorUser.createdAt).getTime() < 7 * 86400000
@@ -664,16 +667,22 @@ export class RoomTaskService {
   static async recordFollower(targetUserId: string, followerId: string, roomId?: string) {
     try {
       const dateKey = getISTDateKey();
-      const targetObjId = new mongoose.Types.ObjectId(targetUserId);
+      const targetQuery = mongoose.Types.ObjectId.isValid(targetUserId)
+        ? { _id: targetUserId }
+        : { userId: Number(targetUserId) };
 
       // Find active room for this user if not provided
       let roomChannel = roomId;
       if (!roomChannel) {
-        const activeRoom = await Room.findOne({ ownerId: targetObjId }).select('channelName');
+        const targetUserDoc = await User.findOne(targetQuery).select('_id');
+        const activeRoom = targetUserDoc ? await Room.findOne({ ownerId: targetUserDoc._id }).select('channelName') : null;
         roomChannel = activeRoom?.channelName || targetUserId;
       }
 
-      const followerUser = await User.findById(followerId).select('createdAt');
+      const followerQuery = mongoose.Types.ObjectId.isValid(followerId)
+        ? { _id: followerId }
+        : { userId: Number(followerId) };
+      const followerUser = await User.findOne(followerQuery).select('createdAt');
       const isNewFollower = Boolean(
         followerUser?.createdAt &&
           Date.now() - new Date(followerUser.createdAt).getTime() < 7 * 86400000
