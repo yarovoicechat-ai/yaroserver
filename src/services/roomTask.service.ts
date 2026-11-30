@@ -722,6 +722,7 @@ export class RoomTaskService {
     amount = 1
   ) {
     const dateKey = getISTDateKey();
+    if (!mongoose.Types.ObjectId.isValid(userId)) return;
     const userObjId = new mongoose.Types.ObjectId(userId);
     const def = ROOM_TASKS_CONFIG.find((t) => t.id === taskId);
     if (!def) return;
@@ -783,7 +784,7 @@ export class RoomTaskService {
    */
   static async getRoomSupportStats(roomId: string, userId: string) {
     const room = await Room.findOne({ channelName: roomId });
-    const roomOwnerId = room?.ownerId || new mongoose.Types.ObjectId(userId);
+    const roomOwnerId = room?.ownerId || (mongoose.Types.ObjectId.isValid(userId) ? new mongoose.Types.ObjectId(userId) : null);
 
     const { weekKey: thisWeekKey } = getISTWeekRange(0);
     const { weekKey: lastWeekKey } = getISTWeekRange(-1);
