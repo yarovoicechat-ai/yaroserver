@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { Room } from '../models/room.model';
+import redis from '../configs/redisConfig';
 import { normalizeStoreCategory, buildCanonicalAsset, syncStoreVipPackage } from '../controllers/storeController';
 
 export interface GrantedAssetNotificationItem {
@@ -159,20 +160,39 @@ export async function buildAutoEquipUpdateForAsset(
 }
 
 /**
- * If a Room Theme was granted with autoEquip = true, also activate it on the recipient's owned Voice Rooms
+ * If a Room Theme was granted with autoEquip = true (or equipped from My Items),
+ * also activate it on the recipient's owned Voice Rooms in BOTH MongoDB and live Redis cache
  * so it immediately appears full-screen when they enter their room!
  */
 export async function applyAutoEquipRoomThemeForUsers(
   userObjectIds: Array<mongoose.Types.ObjectId | string>,
   themeId: string,
-  roomThemeAssetPayload: Record<string, any>
+  roomThemeAssetPayload: Record<string, any> | null
 ): Promise<void> {
-  if (!userObjectIds.length || !roomThemeAssetPayload) return;
+  if (!userObjectIds.length) return;
   try {
     await Room.updateMany(
       { ownerId: { $in: userObjectIds } },
       { $set: { themeId, themeAsset: roomThemeAssetPayload } }
     );
+    const affectedRooms = await Room.find({ ownerId: { $in: userObjectIds } })
+      .select('channelName')
+      .lean();
+    for (const r of affectedRooms) {
+      const ch = String((r as any)?.channelName || '').trim().replace(/^room_/, '');
+      if (!ch) continue;
+      const key = `voice_room:${ch}`;
+      try {
+        const raw = await redis.get(key);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          parsed.themeId = themeId;
+          parsed.themeAsset = roomThemeAssetPayload;
+          parsed.updatedAt = Date.now();
+          await redis.set(key, JSON.stringify(parsed), 'EX', 86400);
+        }
+      } catch (_) {}
+    }
   } catch (err: any) {
     console.warn('Auto-equip room theme sync notice:', err?.message || err);
   }

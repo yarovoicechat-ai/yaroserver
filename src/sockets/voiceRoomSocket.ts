@@ -252,6 +252,33 @@ const canonicalRoomAsset = (item: any, expiresAt?: Date | null) => {
   };
 };
 
+const hydrateRoomThemeAssetIfNeeded = async (
+  themeId: string | null | undefined,
+  themeAsset: any
+): Promise<{ themeAsset: any; hydrated: boolean }> => {
+  if (themeAsset && typeof themeAsset === "object" && String(themeAsset.animationUrl || "").trim()) {
+    return { themeAsset, hydrated: false };
+  }
+  const candidateId = String(themeId || themeAsset?.itemId || themeAsset?.id || themeAsset?._id || "").trim();
+  const candidateName = String(themeAsset?.name || "").trim();
+  const isValidObjId = /^[0-9a-fA-F]{24}$/.test(candidateId);
+  if (!isValidObjId && !candidateName) {
+    return { themeAsset: themeAsset || null, hydrated: false };
+  }
+  try {
+    const query: any = isValidObjId
+      ? { _id: candidateId }
+      : { name: candidateName, category: { $regex: /^themes?$/i } };
+    const storeItem: any = await StoreItem.findOne(query).lean();
+    if (!storeItem) return { themeAsset: themeAsset || null, hydrated: false };
+    const canonical = canonicalRoomAsset(storeItem, themeAsset?.expiresAt || null);
+    if (canonical.animationUrl || (!themeAsset && (canonical.imageUrl || canonical.coverImage))) {
+      return { themeAsset: canonical, hydrated: true };
+    }
+  } catch (_) {}
+  return { themeAsset: themeAsset || null, hydrated: false };
+};
+
 const getCanonicalRoomUser = async (socketUser: any, fallback: any = {}) => {
   const targetId = socketUser?._id || socketUser?.id;
   const targetUserId = socketUser?.userId || fallback?.userId;
@@ -416,7 +443,15 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
         }
         parsed.coverImage = parsed.coverImage || "";
         parsed.about = parsed.about || "";
-        if (needsStateUpgrade || needsRoomMetadata || !parsed.displayRoomId) {
+        const themeHydration = await hydrateRoomThemeAssetIfNeeded(parsed.themeId, parsed.themeAsset);
+        if (themeHydration.hydrated) {
+          parsed.themeAsset = themeHydration.themeAsset;
+          Room.updateOne(
+            { $or: [{ channelName: canonicalId }, { channelName: String(roomId) }] },
+            { $set: { themeAsset: parsed.themeAsset } }
+          ).catch(() => {});
+        }
+        if (needsStateUpgrade || needsRoomMetadata || !parsed.displayRoomId || themeHydration.hydrated) {
           try {
             await redis.set(getRoomKey(canonicalId), JSON.stringify(parsed), "EX", 86400);
           } catch (_) {}
@@ -451,6 +486,17 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
     ""
   ).trim();
 
+  const initialThemeHydration = await hydrateRoomThemeAssetIfNeeded(
+    persistedRoom?.themeId,
+    persistedRoom?.themeAsset
+  );
+  if (initialThemeHydration.hydrated && persistedRoom?._id) {
+    Room.updateOne(
+      { _id: persistedRoom._id },
+      { $set: { themeAsset: initialThemeHydration.themeAsset } }
+    ).catch(() => {});
+  }
+
   const initial: VoiceRoomState = {
     roomId: canonicalId,
     uniqueId: initialUniqueId,
@@ -461,7 +507,7 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
     seats: buildInitialSeats(persistedRoom?.seatCount || defaultSeatsCount, hostUser),
     onlineUsers: {},
     themeId: persistedRoom?.themeId || null,
-    themeAsset: persistedRoom?.themeAsset || null,
+    themeAsset: initialThemeHydration.themeAsset || persistedRoom?.themeAsset || null,
     seatSkinId: persistedRoom?.seatSkinId || null,
     seatSkinAsset: persistedRoom?.seatSkinAsset || null,
     showSeatCharm: persistedRoom?.showSeatCharm || false,
@@ -2368,13 +2414,12 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           ...(isValidMongoId ? [{ _id: requestedThemeId }] : []),
           { name: requestedThemeId },
         ],
-        isActive: true,
       }).lean();
 
       if (!item || normalizeItemCategory(item.category) !== "Theme") {
         if ((data as any)?.themeAsset) {
           state.themeId = requestedThemeId;
-          state.themeAsset = (data as any).themeAsset;
+          state.themeAsset = canonicalRoomAsset((data as any).themeAsset);
           await saveVoiceRoomState(state);
           roomDocument.themeId = state.themeId;
           roomDocument.themeAsset = state.themeAsset;
@@ -2399,6 +2444,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         .toUpperCase()
         .replace(/[ -]+/g, "_");
       const isFreeRoomToolTheme =
+        Boolean(item.isActive) &&
         (item.metadata?.isFree === true || Number(item.price || 0) === 0) &&
         ["ROOM_TOOL", "BOTH"].includes(themeLocation);
       if (!owned && !isFreeRoomToolTheme && !isGlobalManager) {

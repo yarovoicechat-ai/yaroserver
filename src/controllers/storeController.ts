@@ -1953,6 +1953,7 @@ export const equipStoreItem = async (req: any, res: Response) => {
       !name ||
       ['default', 'none'].includes(String(name).trim().toLowerCase());
 
+    let roomThemeSync: { themeId: string; payload: Record<string, any> | null } | null = null;
     const clearCategory = () => {
       if (requestedCategory === 'Frames') {
         update.equippedFrame = null;
@@ -1975,6 +1976,7 @@ export const equipStoreItem = async (req: any, res: Response) => {
         update.equippedMicWave = null;
       } else if (requestedCategory === 'Theme') {
         update.equippedRoomTheme = null;
+        roomThemeSync = { themeId: 'default', payload: null };
       } else if (requestedCategory === 'VIP') {
         update.equippedVipId = null;
       } else if (requestedCategory === 'Badge') {
@@ -2116,7 +2118,30 @@ export const equipStoreItem = async (req: any, res: Response) => {
       } else if (actualCategory === 'Mic Wave') {
         update.equippedMicWave = itemName;
       } else if (actualCategory === 'Theme') {
-        update.equippedRoomTheme = catalogItem ? String(catalogItem._id) : itemName;
+        const resolvedThemeId = catalogItem ? String(catalogItem._id) : itemName;
+        update.equippedRoomTheme = resolvedThemeId;
+        const themeImgUrl = catalogItem?.imageUrl || asset?.imageUrl || '';
+        const themeAnimUrl =
+          catalogItem?.animationUrl ||
+          catalogItem?.metadata?.animationUrl ||
+          asset?.animationUrl ||
+          (/\.(svga|gif|webp|mp4|webm)(?:[?#]|$)/i.test(String(themeImgUrl)) ? themeImgUrl : '');
+        roomThemeSync = {
+          themeId: resolvedThemeId,
+          payload: {
+            id: resolvedThemeId,
+            itemId: resolvedThemeId,
+            name: catalogItem?.name || itemName,
+            category: catalogItem?.category || 'Theme',
+            imageUrl: themeImgUrl,
+            coverImage: themeImgUrl || catalogItem?.metadata?.coverImage || '',
+            animationUrl: themeAnimUrl,
+            previewColor: catalogItem?.previewColor || catalogItem?.metadata?.previewColor || '#8B5CF6',
+            bgColors: catalogItem?.bgColors || catalogItem?.metadata?.bgColors || [],
+            metadata: catalogItem?.metadata || asset?.metadata || {},
+            expiresAt: ownedItem?.expiresAt || null,
+          },
+        };
       } else if (actualCategory === 'VIP') {
         update.equippedVipId = catalogItem ? String(catalogItem._id) : itemName;
       } else if (actualCategory === 'Badge') {
@@ -2145,6 +2170,14 @@ export const equipStoreItem = async (req: any, res: Response) => {
 
     if (!user) {
       return sendResponse(res, 404, false, 'User not found');
+    }
+
+    if (roomThemeSync) {
+      await applyAutoEquipRoomThemeForUsers(
+        [String(user._id)],
+        roomThemeSync.themeId,
+        roomThemeSync.payload
+      );
     }
 
     if (uniqueIdActivation) {
