@@ -44,14 +44,14 @@ export const approveStockRequest = async (req: AuthRequest, res: Response) => {
         const txId = `STX_BUY_${Date.now()}${Math.floor(100 + Math.random() * 900)}`;
         const ledgerId = `LED_BUY_${Date.now()}${Math.floor(100 + Math.random() * 900)}`;
 
-        // Atomic Approval
-        const openingBalance = sellerDoc.diamonds || 0;
+        // Atomic Approval (strictly credits dedicated sellerCoins wallet, never personal wallet)
+        const openingBalance = Number(sellerDoc.sellerCoins || 0);
         const closingBalance = openingBalance + numDiamonds;
 
-        // 1. Credit Seller Stock Inventory (spending coins in diamonds)
+        // 1. Credit Dedicated Seller Stock Inventory (sellerCoins)
         const updatedSeller = await User.findByIdAndUpdate(
             sellerDoc._id,
-            { $inc: { diamonds: numDiamonds } },
+            { $inc: { sellerCoins: numDiamonds }, $set: { isCoinSeller: true } },
             { new: true }
         );
 
@@ -274,10 +274,12 @@ export const verifySellerForAdmin = async (req: AuthRequest, res: Response) => {
             ? { $or: [{ userName: queryStr }, { meethiId: queryStr }, { employeeCode: queryStr }, { specialCode: queryStr }], isDeleted: false }
             : { $or: [{ userId: numId }, { meethiId: queryStr }, { employeeCode: queryStr }], isDeleted: false };
 
-        const seller = await User.findOne(query).select('userId name userName meethiId employeeCode diamonds coins role status isBlocked image');
+        const seller = await User.findOne(query).select('userId name userName meethiId employeeCode sellerCoins isCoinSeller diamonds coins role status isBlocked image');
         if (!seller) {
             return sendResponse(res, 404, false, "Seller account not found");
         }
+
+        const sellerStock = Number(seller.sellerCoins || 0);
 
         return sendResponse(res, 200, true, "Seller verified successfully", {
             seller: {
@@ -286,8 +288,11 @@ export const verifySellerForAdmin = async (req: AuthRequest, res: Response) => {
                 name: seller.name || 'Seller',
                 username: seller.userName || `@seller_${seller.userId}`,
                 meethiId: seller.meethiId || `MC${seller.userId}`,
-                diamonds: seller.diamonds || 0,
-                coins: seller.coins || 0,
+                sellerCoins: sellerStock,
+                stockBalance: sellerStock,
+                diamonds: sellerStock,
+                walletCoins: Number(seller.diamonds || 0),
+                isCoinSeller: Boolean(seller.isCoinSeller || seller.role === 'coinSeller'),
                 role: seller.role,
                 status: seller.status || 'Active',
                 image: seller.image || ''
@@ -337,14 +342,17 @@ export const adminCreditSellerDiamonds = async (req: AuthRequest, res: Response)
             return sendResponse(res, 403, false, "Target seller account is currently blocked");
         }
 
-        const openingBalance = sellerDoc.diamonds || 0;
+        const openingBalance = Number(sellerDoc.sellerCoins || 0);
         const closingBalance = openingBalance + numDiamonds;
         const payableAmt = Number(payableAmount) || Math.round((numDiamonds * 0.95) / 16.7);
 
-        // 1. Atomically Credit Seller Stock Inventory
+        // 1. Atomically Credit Dedicated Seller Stock Wallet (never pollutes personal wallet coins/beans)
         const updatedSeller = await User.findByIdAndUpdate(
             sellerDoc._id,
-            { $inc: { coins: numDiamonds, diamonds: numDiamonds } },
+            {
+                $inc: { sellerCoins: numDiamonds },
+                $set: { isCoinSeller: true, 'appFeatures.coinSeller': true },
+            },
             { new: true }
         );
 

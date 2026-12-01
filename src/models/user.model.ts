@@ -58,8 +58,11 @@ const userSchema = new Schema<UserInterface>(
     // In MongoDB database storage:
     // diamonds: Sole authoritative storage for Spending Currency (COINS)
     // coins: Sole authoritative storage for Creator Earnings (BEANS)
+    // sellerCoins: Dedicated Coin Seller Stock Wallet (strictly separated from personal wallet)
     coins: { type: Number, default: 0, min: 0 },
     diamonds: { type: Number, default: 5, min: 0 },
+    sellerCoins: { type: Number, default: 0, min: 0 },
+    isCoinSeller: { type: Boolean, default: false, index: true },
     image: { type: String, default: "" },
     createdBy: { type: Schema.Types.ObjectId, ref: "User" },
     isDeleted: { type: Boolean, default: false },

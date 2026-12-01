@@ -25,6 +25,10 @@ export interface AuthRequest extends Request {
     orgId?: any;
     agencyId?: any;
     isAgency?: boolean;
+    isBd?: boolean;
+    isCoinSeller?: boolean;
+    sellerCoins?: number;
+    appFeatures?: Record<string, any>;
     isHost?: boolean;
     hostStatus?: string;
     isGlobalRoomManager?: boolean;
@@ -124,6 +128,10 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
       orgId: (user as any).orgId,
       agencyId: user.agencyId,
       isAgency: user.isAgency,
+      isBd: Boolean((user as any).isBd || (user as any).isBD),
+      isCoinSeller: Boolean((user as any).isCoinSeller),
+      sellerCoins: Number((user as any).sellerCoins || 0),
+      appFeatures: (user as any).appFeatures || {},
       isHost: user.isHost,
       hostStatus: user.hostStatus,
       isGlobalRoomManager: (user as any).isGlobalRoomManager

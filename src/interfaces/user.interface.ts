@@ -21,6 +21,8 @@ export interface UserInterface extends Document {
   coins?: number;
   diamonds?: number;
   beans?: number;
+  sellerCoins?: number;
+  isCoinSeller?: boolean;
   image?: string;
   createdBy?: Types.ObjectId;
   isDeleted?: boolean;

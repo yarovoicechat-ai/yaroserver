@@ -121,9 +121,10 @@ export const rechargeUserBySeller = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 401, false, "Unauthorized", undefined, undefined, "SELLER_UNAUTHORIZED");
         }
 
-        // Role authorization check
+        // Role authorization check (allows official seller roles, admins, or direct Coin Seller access)
         const allowedRoles = ['coinSeller', 'admin', 'superAdmin', 'owner'];
-        if (!allowedRoles.includes(sellerAuth.role)) {
+        const hasDirectSellerAccess = Boolean(sellerAuth.isCoinSeller || sellerAuth.appFeatures?.coinSeller);
+        if (!allowedRoles.includes(sellerAuth.role) && !hasDirectSellerAccess) {
             return sendResponse(res, 403, false, "Access denied. Seller role required.", undefined, undefined, "SELLER_UNAUTHORIZED");
         }
 
@@ -168,9 +169,10 @@ export const rechargeUserBySeller = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 403, false, "Your seller account is blocked. Cannot process recharge.", undefined, undefined, "SELLER_INACTIVE");
         }
 
-        // Check Seller Stock Sufficiency (Server-side validation)
-        if ((sellerDoc.diamonds || 0) < numDiamonds) {
-            return sendResponse(res, 400, false, `Insufficient diamond stock balance. Required: 💎 ${numDiamonds.toLocaleString()}, Available: 💎 ${(sellerDoc.diamonds || 0).toLocaleString()}`, undefined, undefined, "INSUFFICIENT_STOCK");
+        // Check Dedicated Seller Stock Wallet Sufficiency (strictly separated from personal user wallet)
+        const currentSellerStock = Number(sellerDoc.sellerCoins || 0);
+        if (currentSellerStock < numDiamonds) {
+            return sendResponse(res, 400, false, `Insufficient seller stock balance. Required: 🪙 ${numDiamonds.toLocaleString()}, Available Seller Stock: 🪙 ${currentSellerStock.toLocaleString()}`, undefined, undefined, "INSUFFICIENT_STOCK");
         }
 
         // Verify target user
@@ -219,10 +221,10 @@ export const rechargeUserBySeller = async (req: AuthRequest, res: Response) => {
         const result = await runWithTransaction(async (session) => {
             const opts = session ? { session } : {};
 
-            // 1. Atomic debit seller stock with condition (diamonds >= numDiamonds)
+            // 1. Atomic debit dedicated sellerCoins stock wallet (never touches personal diamonds wallet)
             const updatedSeller = await User.findOneAndUpdate(
-                { _id: sellerDoc._id, diamonds: { $gte: numDiamonds } },
-                { $inc: { diamonds: -numDiamonds } },
+                { _id: sellerDoc._id, sellerCoins: { $gte: numDiamonds } },
+                { $inc: { sellerCoins: -numDiamonds } },
                 { new: true, ...opts }
             );
 
@@ -230,7 +232,7 @@ export const rechargeUserBySeller = async (req: AuthRequest, res: Response) => {
                 throw new Error("INSUFFICIENT_STOCK: Seller stock balance changed concurrently");
             }
 
-            const sellerClosingBalance = updatedSeller.diamonds || 0;
+            const sellerClosingBalance = Number(updatedSeller.sellerCoins || 0);
             const sellerOpeningBalance = sellerClosingBalance + numDiamonds;
 
             // 2. Atomic credit target user (spending balance in diamonds)
@@ -344,7 +346,14 @@ export const rechargeUserBySeller = async (req: AuthRequest, res: Response) => {
         void evaluateReferralRechargeReward(targetUser._id, customerAmount);
 
         return sendResponse(res, 200, true, `Successfully credited ${numDiamonds.toLocaleString()} Coins to ${targetUser.name}`, {
-            receipt: result
+            receipt: result,
+            sellerBalance: result.sellerRemainingStock,
+            sellerCoins: result.sellerRemainingStock,
+            transaction: {
+                transactionId: result.txId,
+                diamonds: result.diamonds,
+                coins: result.coins,
+            },
         });
 
     } catch (error: any) {
@@ -368,12 +377,13 @@ export const getSellerDashboard = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 401, false, "Unauthorized");
         }
 
-        const sellerDoc = await User.findById(sellerAuth.id).select('userId name diamonds status role');
+        const sellerDoc = await User.findById(sellerAuth.id).select('userId name sellerCoins isCoinSeller status role');
         if (!sellerDoc) {
             return sendResponse(res, 404, false, "Seller not found");
         }
 
         const sellerId = sellerDoc.userId;
+        const dedicatedSellerStock = Number(sellerDoc.sellerCoins || 0);
 
         // Date ranges for Aggregation
         const now = new Date();
@@ -381,7 +391,7 @@ export const getSellerDashboard = async (req: AuthRequest, res: Response) => {
         const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
         // Run parallel aggregations for high speed
-        const [todayAgg, monthAgg, uniqueUsers, recentTx] = await Promise.all([
+        const [todayAgg, monthAgg, allTimeAgg, uniqueUsers, recentTx] = await Promise.all([
             // Today's sales aggregation
             SellerTransaction.aggregate([
                 { $match: { sellerId, transactionType: 'USER_RECHARGE', status: 'SUCCESS', createdAt: { $gte: startOfToday } } },
@@ -392,6 +402,11 @@ export const getSellerDashboard = async (req: AuthRequest, res: Response) => {
                 { $match: { sellerId, transactionType: 'USER_RECHARGE', status: 'SUCCESS', createdAt: { $gte: startOfMonth } } },
                 { $group: { _id: null, totalDiamonds: { $sum: '$diamonds' }, totalInr: { $sum: '$customerAmount' }, totalProfit: { $sum: '$profitAmount' }, count: { $sum: 1 } } }
             ]),
+            // All-time sales aggregation
+            SellerTransaction.aggregate([
+                { $match: { sellerId, transactionType: 'USER_RECHARGE', status: 'SUCCESS' } },
+                { $group: { _id: null, totalDiamonds: { $sum: '$diamonds' }, totalInr: { $sum: '$customerAmount' }, totalProfit: { $sum: '$profitAmount' }, count: { $sum: 1 } } }
+            ]),
             // Total unique recharged users
             SellerTransaction.distinct('userId', { sellerId, transactionType: 'USER_RECHARGE', status: 'SUCCESS' }),
             // Recent transactions
@@ -400,10 +415,20 @@ export const getSellerDashboard = async (req: AuthRequest, res: Response) => {
 
         const todayStats = todayAgg[0] || { totalDiamonds: 0, totalInr: 0, totalProfit: 0, count: 0 };
         const monthStats = monthAgg[0] || { totalDiamonds: 0, totalInr: 0, totalProfit: 0, count: 0 };
+        const allTimeStats = allTimeAgg[0] || { totalDiamonds: 0, totalInr: 0, totalProfit: 0, count: 0 };
 
         return sendResponse(res, 200, true, "Seller dashboard loaded", {
+            sellerId,
+            sellerCoins: dedicatedSellerStock,
+            stockBalance: dedicatedSellerStock,
+            totalRechargesCount: allTimeStats.count,
+            totalRechargedCoins: allTimeStats.totalDiamonds,
+            totalRechargedDiamonds: allTimeStats.totalDiamonds,
+            todaySales: todayStats.totalDiamonds,
+            monthlySales: monthStats.totalDiamonds,
             stats: {
-                stockBalance: sellerDoc.diamonds || 0,
+                stockBalance: dedicatedSellerStock,
+                sellerCoins: dedicatedSellerStock,
                 todaySalesDiamonds: todayStats.totalDiamonds,
                 todaySalesInr: todayStats.totalInr,
                 todayProfitInr: todayStats.totalProfit,
@@ -412,6 +437,8 @@ export const getSellerDashboard = async (req: AuthRequest, res: Response) => {
                 monthlySalesInr: monthStats.totalInr,
                 monthlyProfitInr: monthStats.totalProfit,
                 monthlyTransfersCount: monthStats.count,
+                totalRechargesCount: allTimeStats.count,
+                totalRechargedCoins: allTimeStats.totalDiamonds,
                 totalCustomers: uniqueUsers.length
             },
             recentTransactions: recentTx
@@ -523,14 +550,14 @@ export const getSellerLedger = async (req: AuthRequest, res: Response) => {
             ])
         ]);
 
-        const sellerDoc = await User.findOne({ userId: sellerId }).select('diamonds');
+        const sellerDoc = await User.findOne({ userId: sellerId }).select('sellerCoins');
 
         const summary = summaryAgg[0] || { totalCredit: 0, totalDebit: 0, totalSellerCost: 0, totalCustomerAmount: 0, totalProfit: 0 };
 
         return sendResponse(res, 200, true, "Seller ledger statement loaded", {
             ledgerEntries,
             summary: {
-                currentStockBalance: sellerDoc?.diamonds || 0,
+                currentStockBalance: Number(sellerDoc?.sellerCoins || 0),
                 totalStockPurchased: summary.totalCredit,
                 totalStockSold: summary.totalDebit,
                 totalSellerCostInr: summary.totalSellerCost,

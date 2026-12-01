@@ -14,10 +14,11 @@ import {
 
 const router = Router();
 
-// Middleware: Strictly require coinSeller or Admin role to prevent ordinary user bypass
+// Middleware: Allow official seller roles, admins, or users granted direct Coin Seller app access
 const requireSellerRole = (req: AuthRequest, res: Response, next: NextFunction) => {
     const allowedRoles = ['coinSeller', 'admin', 'superAdmin', 'owner'];
-    if (!req.user || !allowedRoles.includes(req.user.role)) {
+    const hasDirectSellerAccess = Boolean(req.user?.isCoinSeller || req.user?.appFeatures?.coinSeller);
+    if (!req.user || (!allowedRoles.includes(req.user.role) && !hasDirectSellerAccess)) {
         return sendResponse(res, 403, false, "Access denied: Seller authorization required.");
     }
     next();

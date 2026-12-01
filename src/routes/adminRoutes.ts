@@ -837,7 +837,11 @@ router.get('/app-access/users', verifyToken, requireRoles('owner', 'superAdmin',
       if (filter === 'agency') {
         query.isAgency = true;
       } else if (filter === 'bd') {
-        query.isBd = true;
+        query.$and = [...(query.$and || []), { $or: [{ isBd: true }, { isBD: true }] }];
+      } else if (filter === 'host') {
+        query.$and = [...(query.$and || []), { $or: [{ isHost: true }, { isApprovedHost: true }, { hostStatus: 'approved' }] }];
+      } else if (filter === 'coinSeller') {
+        query.$and = [...(query.$and || []), { $or: [{ isCoinSeller: true }, { role: 'coinSeller' }] }];
       } else if (filter === 'privateLive') {
         query.canPrivateLive = true;
       }
@@ -846,7 +850,11 @@ router.get('/app-access/users', verifyToken, requireRoles('owner', 'superAdmin',
       if (filter === 'agency') {
         query.isAgency = true;
       } else if (filter === 'bd') {
-        query.isBd = true;
+        query.$or = [{ isBd: true }, { isBD: true }];
+      } else if (filter === 'host') {
+        query.$or = [{ isHost: true }, { isApprovedHost: true }, { hostStatus: 'approved' }];
+      } else if (filter === 'coinSeller') {
+        query.$or = [{ isCoinSeller: true }, { role: 'coinSeller' }];
       } else if (filter === 'privateLive') {
         query.canPrivateLive = true;
       }
@@ -854,30 +862,43 @@ router.get('/app-access/users', verifyToken, requireRoles('owner', 'superAdmin',
     }
 
     const users = await User.find(query)
-      .select('userId meethiId uniqueId customDisplayId displayId name userName image avatar role isAgency isBd canPrivateLive createdAt')
+      .select('userId meethiId uniqueId customDisplayId displayId name userName image avatar role isAgency isBd isBD isHost isApprovedHost hostStatus isCoinSeller sellerCoins canPrivateLive appFeatures hasAppOption hasAppAccess createdAt')
       .sort({ updatedAt: -1 })
       .limit(50)
       .lean();
 
+    const normalizedUsers = users.map((u: any) => ({
+      ...u,
+      isAgency: Boolean(u.isAgency || u.appFeatures?.agencyPortal),
+      isBd: Boolean(u.isBd || u.isBD || u.appFeatures?.bdCenter),
+      isHost: Boolean(u.isHost || u.isApprovedHost || u.hostStatus === 'approved' || u.appFeatures?.hostCenter),
+      isCoinSeller: Boolean(u.isCoinSeller || u.role === 'coinSeller' || u.appFeatures?.coinSeller),
+      sellerCoins: Number(u.sellerCoins || 0),
+      canPrivateLive: Boolean(u.canPrivateLive),
+    }));
+
     return res.status(200).json({
       success: true,
       message: 'App access users fetched',
-      data: users,
+      data: normalizedUsers,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, message: err.message });
   }
 });
 
-router.post('/app-access/toggle', verifyToken, requireRoles('owner', 'superAdmin', 'admin'), async (req: any, res: any) => {
+router.post('/app-access/toggle', verifyToken, requireRoles('owner', 'operator', 'superAdmin', 'admin'), async (req: any, res: any) => {
   try {
     const { userId, type, enabled } = req.body;
-    if (!userId || !type || !['agency', 'bd', 'privateLive', 'canPrivateLive'].includes(type)) {
-      return res.status(400).json({ success: false, message: 'Invalid payload: userId and type (agency|bd|privateLive) are required.' });
+    const allowedTypes = ['agency', 'bd', 'host', 'coinSeller', 'privateLive', 'canPrivateLive'];
+    if (!userId || !type || !allowedTypes.includes(type)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid payload: userId and type (agency|bd|host|coinSeller|privateLive) are required.',
+      });
     }
 
     const isEnabled = Boolean(enabled);
-    const updateField = (type === 'privateLive' || type === 'canPrivateLive') ? 'canPrivateLive' : (type === 'agency' ? 'isAgency' : 'isBd');
 
     let userDoc: any = null;
     if (mongoose.Types.ObjectId.isValid(String(userId))) {
@@ -901,20 +922,102 @@ router.post('/app-access/toggle', verifyToken, requireRoles('owner', 'superAdmin
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
-    userDoc[updateField] = isEnabled;
+    userDoc.appFeatures = { ...(userDoc.appFeatures || {}) };
+
+    // Direct app center grant/revoke WITHOUT requiring application form or changing base user.role
+    if (type === 'agency') {
+      userDoc.isAgency = isEnabled;
+      userDoc.isAgencyOwner = isEnabled;
+      userDoc.hasAgency = isEnabled;
+      userDoc.appFeatures.agencyPortal = isEnabled;
+      userDoc.appFeatures.agencyDashboard = isEnabled;
+
+      // Auto-provision an Agency document on enable so Agency Center works immediately without any form
+      if (isEnabled) {
+        const { Agency } = await import('../models/agency.model');
+        const { DEFAULT_COMMISSION_TIERS } = await import('../controllers/agencyCenterController');
+        let agency = await Agency.findOne({ ownerId: userDoc._id, isDeleted: { $ne: true } });
+        if (!agency) {
+          const code = `AGY-${userDoc.userId || Math.floor(10000 + Math.random() * 90000)}`;
+          agency = await Agency.create({
+            name: `${userDoc.name || 'Official'}'s Agency`,
+            code,
+            ownerId: userDoc._id,
+            logo: userDoc.image || '',
+            commissionRate: 15,
+            commissionTiers: DEFAULT_COMMISSION_TIERS,
+            balance: 0,
+            status: 'active',
+          });
+        }
+        if (!userDoc.agencyId) {
+          userDoc.agencyId = agency._id;
+        }
+      }
+    } else if (type === 'bd') {
+      userDoc.isBd = isEnabled;
+      userDoc.isBD = isEnabled;
+      userDoc.appFeatures.bdCenter = isEnabled;
+      userDoc.appFeatures.bdDashboard = isEnabled;
+    } else if (type === 'host') {
+      userDoc.isHost = isEnabled;
+      userDoc.isApprovedHost = isEnabled;
+      userDoc.isHostApproved = isEnabled;
+      userDoc.hostingApproved = isEnabled;
+      userDoc.hostStatus = isEnabled ? 'approved' : '';
+      userDoc.canRoomHost = true;
+      userDoc.canVoiceCall = isEnabled;
+      userDoc.canVideoCall = isEnabled;
+      if (isEnabled && (!Array.isArray(userDoc.hostTypes) || userDoc.hostTypes.length === 0)) {
+        userDoc.hostTypes = ['room', 'live'];
+      } else if (!isEnabled) {
+        userDoc.hostTypes = [];
+      }
+      userDoc.appFeatures.hostCenter = isEnabled;
+      userDoc.appFeatures.dataCenter = isEnabled;
+    } else if (type === 'coinSeller') {
+      userDoc.isCoinSeller = isEnabled;
+      userDoc.appFeatures.coinSeller = isEnabled;
+    } else if (type === 'privateLive' || type === 'canPrivateLive') {
+      userDoc.canPrivateLive = isEnabled;
+    }
+
+    const hasAnyCenter = Boolean(
+      userDoc.isAgency ||
+      userDoc.isBd ||
+      userDoc.isBD ||
+      userDoc.isHost ||
+      userDoc.isApprovedHost ||
+      userDoc.isCoinSeller
+    );
+    userDoc.hasAppOption = hasAnyCenter;
+    userDoc.hasAppAccess = hasAnyCenter;
+    userDoc.markModified('appFeatures');
     await userDoc.save();
+
+    const labelMap: Record<string, string> = {
+      agency: 'Agency Center',
+      bd: 'BD Center',
+      host: 'Host Center',
+      coinSeller: 'Coin Seller',
+      privateLive: 'Private Live',
+      canPrivateLive: 'Private Live',
+    };
 
     return res.status(200).json({
       success: true,
-      message: `App ${type.toUpperCase()} access ${isEnabled ? 'granted to' : 'revoked from'} user ${userDoc.name || userDoc.userId}.`,
+      message: `${labelMap[type] || type} access ${isEnabled ? 'granted to' : 'revoked from'} ${userDoc.name || userDoc.userId} (role unchanged).`,
       data: {
         userId: userDoc.userId,
         _id: userDoc._id,
         name: userDoc.name,
         role: userDoc.role,
-        isAgency: userDoc.isAgency,
-        isBd: userDoc.isBd,
-        canPrivateLive: userDoc.canPrivateLive,
+        isAgency: Boolean(userDoc.isAgency),
+        isBd: Boolean(userDoc.isBd || userDoc.isBD),
+        isHost: Boolean(userDoc.isHost || userDoc.isApprovedHost || userDoc.hostStatus === 'approved'),
+        isCoinSeller: Boolean(userDoc.isCoinSeller),
+        sellerCoins: Number(userDoc.sellerCoins || 0),
+        canPrivateLive: Boolean(userDoc.canPrivateLive),
       },
     });
   } catch (err: any) {
