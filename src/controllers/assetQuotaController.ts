@@ -8,6 +8,11 @@ import { AuditLog } from '../models/auditLog.model';
 import sendResponse from '../utils/reponse';
 import { Logger } from '../utils/logger';
 import { createNotification } from './notificationController';
+import {
+  buildAutoEquipUpdateForAsset,
+  applyAutoEquipRoomThemeForUsers,
+  serializeGrantedAssetForNotification,
+} from '../utils/assetEquipHelper';
 
 export interface SingleAllocationInput {
   assetQuery: string;
@@ -361,6 +366,8 @@ export const grantAssetWithQuota = async (req: AuthRequest, res: Response) => {
 
     const successfulGrants: any[] = [];
     const grantNames: string[] = [];
+    const grantedAssetsPayload: any[] = [];
+    const autoEquipThemesToSync: Array<{ themeId: string; payload: Record<string, any> }> = [];
 
     // 2. Process each grant
     for (const grantItem of itemsToGrant) {
@@ -434,65 +441,38 @@ export const grantAssetWithQuota = async (req: AuthRequest, res: Response) => {
 
       targetUser.storeInventory.push(inventoryEntry);
 
-      // Auto-equip
-      if (grantItem.autoEquip) {
-        const cat = asset.category;
-        if (cat === 'Frames' || cat === 'Frame') {
-          targetUser.equippedFrame = asset.name;
-          targetUser.equippedFrameAsset = {
-            name: asset.name,
-            imageUrl: asset.imageUrl || asset.icon || '',
-            animationUrl: asset.animationUrl || '',
-            expiresAt,
-          };
-        } else if (cat === 'Entry' || cat === 'Entry Effect' || cat === 'Entrance') {
-          targetUser.equippedEntry = asset.name;
-          targetUser.equippedEntryAsset = {
-            name: asset.name,
-            imageUrl: asset.imageUrl || asset.icon || '',
-            animationUrl: asset.animationUrl || '',
-            expiresAt,
-          };
-        } else if (cat === 'Badge') {
-          targetUser.equippedBadge = asset.name;
-          targetUser.equippedBadgeAsset = {
-            name: asset.name,
-            imageUrl: asset.imageUrl || asset.icon || '',
-            animationUrl: asset.animationUrl || '',
-            expiresAt,
-          };
-          targetUser.equippedBadges = [targetUser.equippedBadgeAsset];
-        } else if (cat === 'Tag') {
-          targetUser.equippedTag = asset.name;
-          targetUser.equippedTagAsset = {
-            name: asset.name,
-            imageUrl: asset.imageUrl || asset.icon || '',
-            animationUrl: asset.animationUrl || '',
-            expiresAt,
-          };
-          targetUser.equippedEntryTag = asset.metadata?.tagText || asset.badgeText || asset.name;
-        } else if (cat === 'Chat Bubble' || cat === 'Chat Bubbles') {
-          targetUser.equippedChatBubble = asset.name;
-          targetUser.equippedChatBubbleAsset = {
-            name: asset.name,
-            textColor: asset.metadata?.textColor || '#FEF3C7',
-            borderColor: asset.metadata?.borderColor || asset.previewColor || '#F59E0B',
-            bgColors: asset.bgColors || ['#78350F', '#B45309', '#D97706'],
-            previewColor: asset.previewColor || '#F59E0B',
-            imageUrl: asset.imageUrl || asset.icon || '',
-            expiresAt,
-          };
+      // Canonical Auto-Equip across ALL categories when ticked
+      const equipResult = await buildAutoEquipUpdateForAsset(asset, expiresAt, Boolean(grantItem.autoEquip));
+      if (equipResult.vipSlugToAdd) {
+        targetUser.ownedVipIds = Array.isArray(targetUser.ownedVipIds) ? targetUser.ownedVipIds : [];
+        if (!targetUser.ownedVipIds.includes(equipResult.vipSlugToAdd)) {
+          targetUser.ownedVipIds.push(equipResult.vipSlugToAdd);
         }
       }
+      for (const [field, val] of Object.entries(equipResult.setFields)) {
+        targetUser[field] = val;
+      }
+      if (equipResult.isRoomTheme && equipResult.roomThemeAssetPayload) {
+        autoEquipThemesToSync.push({
+          themeId: String(asset._id),
+          payload: equipResult.roomThemeAssetPayload,
+        });
+      }
+
+      grantedAssetsPayload.push(
+        serializeGrantedAssetForNotification(asset, days, expiresAt, Boolean(grantItem.autoEquip))
+      );
 
       successfulGrants.push({
+        assetId: String(asset._id),
         assetName: asset.name,
         category: asset.category,
         durationDays: days,
         expiresAt,
+        autoEquip: Boolean(grantItem.autoEquip),
         remainingStock: matchedPackage ? matchedPackage.remainingQuantity : 'Unlimited (Owner)',
       });
-      grantNames.push(`${asset.name} (${days > 0 ? `${days}d` : 'Permanent'})`);
+      grantNames.push(`${asset.name} [${asset.category}] (${days > 0 ? `${days}d` : 'Permanent'})`);
     }
 
     if (successfulGrants.length === 0) {
@@ -501,20 +481,37 @@ export const grantAssetWithQuota = async (req: AuthRequest, res: Response) => {
 
     await targetUser.save();
 
-    // 3. Notify Recipient User
+    for (const themeSync of autoEquipThemesToSync) {
+      await applyAutoEquipRoomThemeForUsers([targetUser._id], themeSync.themeId, themeSync.payload);
+    }
+
+    // 3. Notify Recipient User with full category + preview metadata
+    const primaryGranted = grantedAssetsPayload[0];
     const notifMessage = message?.trim()
       ? message.trim()
-      : `🎁 You have received ${grantNames.join(', ')} granted by ${isOwner ? 'Platform Owner' : 'Operator'}. Check My Items!`;
+      : `🎁 You have received ${grantNames.join(', ')} granted by ${isOwner ? 'Platform Owner' : 'Operator'}. Tap View to check in My Items!`;
 
     await createNotification(
       String(targetUser._id),
-      `🎁 ${successfulGrants.length} New Rewards Granted!`,
+      successfulGrants.length === 1
+        ? `🎁 New ${primaryGranted.category} Received: ${primaryGranted.name}`
+        : `🎁 ${successfulGrants.length} New Rewards Granted!`,
       notifMessage,
       'system',
       {
         action: 'MyItems',
+        screen: 'MyItems',
+        assetId: primaryGranted?.assetId || '',
+        category: primaryGranted?.category || '',
+        uniqueId: primaryGranted?.uniqueId || '',
+        assetName: primaryGranted?.name || '',
+        assetImage: primaryGranted?.imageUrl || '',
+        animationUrl: primaryGranted?.animationUrl || '',
+        durationDays: primaryGranted?.durationDays ?? 0,
+        autoEquip: Boolean(primaryGranted?.autoEquip),
         grantsCount: successfulGrants.length,
         items: grantNames,
+        grantedAssets: grantedAssetsPayload,
       }
     ).catch(() => null);
 

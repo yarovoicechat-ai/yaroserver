@@ -16,10 +16,10 @@ import {
   buildAudienceQuery,
 } from '../utils/audienceResolver';
 import {
-  buildCanonicalAsset,
-  normalizeStoreCategory,
-  syncStoreVipPackage,
-} from './storeController';
+  buildAutoEquipUpdateForAsset,
+  applyAutoEquipRoomThemeForUsers,
+  serializeGrantedAssetForNotification,
+} from '../utils/assetEquipHelper';
 
 const MESSAGE_BATCH_SIZE = 500;
 const ASSET_BATCH_SIZE = 200;
@@ -436,16 +436,13 @@ export const sendBulkAssets = async (req: AuthRequest, res: Response) => {
 
       const days = Math.max(0, Math.min(3650, Number(item.durationDays ?? durationDays ?? 30) || 0));
       const expiresAt = days > 0 ? new Date(purchasedAt.getTime() + days * 24 * 60 * 60 * 1000) : null;
-      const vipPackage = ['VIP', 'King of Kings'].includes(String(asset.category || ''))
-        ? await syncStoreVipPackage(asset)
-        : null;
 
       resolvedAssets.push({
         asset,
         days,
         autoEquip: item.autoEquip !== undefined ? Boolean(item.autoEquip) : Boolean(autoEquip),
         expiresAt,
-        vipPackage,
+        vipPackage: null,
       });
     }
 
@@ -544,72 +541,22 @@ export const sendBulkAssets = async (req: AuthRequest, res: Response) => {
 
     const setFields: Record<string, any> = {};
     const vipSlugsToAdd: string[] = [];
+    const autoEquipThemesToSync: Array<{ themeId: string; payload: Record<string, any> }> = [];
+    const grantedAssetsForNotification = resolvedAssets.map((r) =>
+      serializeGrantedAssetForNotification(r.asset, r.days, r.expiresAt, r.autoEquip)
+    );
 
     for (const r of resolvedAssets) {
-      const { asset, expiresAt, vipPackage } = r;
-
-      if (vipPackage) {
-        setFields.equippedVipId = vipPackage.slug;
-        setFields.equippedVipExpiresAt = expiresAt;
-        vipSlugsToAdd.push(vipPackage.slug);
+      const equipResult = await buildAutoEquipUpdateForAsset(r.asset, r.expiresAt, r.autoEquip);
+      if (equipResult.vipSlugToAdd && !vipSlugsToAdd.includes(equipResult.vipSlugToAdd)) {
+        vipSlugsToAdd.push(equipResult.vipSlugToAdd);
       }
-
-      if (r.autoEquip) {
-        const cat = normalizeStoreCategory(asset.category);
-        if (cat === 'Frames') {
-          setFields.equippedFrame = asset.name;
-          setFields.equippedFrameAsset = {
-            name: asset.name,
-            imageUrl: asset.imageUrl || asset.image || '',
-            animationUrl: asset.animationUrl || '',
-            previewColor: asset.previewColor || '#8B5CF6',
-            expiresAt,
-          };
-        } else if (cat === 'Entrance') {
-          setFields.equippedEntrance = asset.name;
-          setFields.equippedEntranceAsset = buildCanonicalAsset(asset, expiresAt);
-        } else if (cat === 'Entry') {
-          setFields.equippedEntry = asset.name;
-          setFields.equippedEntryAsset = {
-            name: asset.name,
-            imageUrl: asset.imageUrl || asset.image || '',
-            animationUrl: asset.animationUrl || '',
-            metadata: asset.metadata || {},
-            expiresAt,
-          };
-        } else if (cat === 'Chat Bubble') {
-          setFields.equippedChatBubble = asset.name;
-          setFields.equippedChatBubbleAsset = {
-            name: asset.name,
-            textColor: asset.metadata?.textColor || '#FEF3C7',
-            borderColor: asset.metadata?.borderColor || asset.previewColor || '#F59E0B',
-            bgColors: asset.bgColors || ['#78350F', '#B45309', '#D97706'],
-            previewColor: asset.previewColor || '#F59E0B',
-            imageUrl: asset.imageUrl || asset.image || '',
-            expiresAt,
-          };
-        } else if (cat === 'Badge') {
-          const canonical = buildCanonicalAsset(asset, expiresAt);
-          setFields.equippedBadge = asset.name;
-          setFields.equippedBadgeAsset = canonical;
-          setFields.equippedBadges = [canonical];
-        } else if (cat === 'Tag') {
-          setFields.equippedTag = asset.name;
-          setFields.equippedTagAsset = buildCanonicalAsset(asset, expiresAt);
-          setFields.equippedEntryTag = asset.metadata?.tagText || asset.badgeText || asset.name;
-        } else if (cat === 'Mic Wave') {
-          setFields.equippedMicWave = asset.name;
-        } else if (cat === 'Tassel') {
-          setFields.equippedTassel = asset.name;
-          setFields.equippedTasselAsset = {
-            name: asset.name,
-            imageUrl: asset.imageUrl || asset.image || '',
-            animationUrl: asset.animationUrl || '',
-            expiresAt,
-          };
-        } else if (cat === 'Theme') {
-          setFields.equippedRoomTheme = asset.name;
-        }
+      Object.assign(setFields, equipResult.setFields);
+      if (equipResult.isRoomTheme && equipResult.roomThemeAssetPayload) {
+        autoEquipThemesToSync.push({
+          themeId: String(r.asset._id),
+          payload: equipResult.roomThemeAssetPayload,
+        });
       }
     }
 
@@ -657,6 +604,9 @@ export const sendBulkAssets = async (req: AuthRequest, res: Response) => {
         const updateRes = await User.updateMany({ _id: { $in: ids } }, userUpdateDoc);
         const modifiedUsers = Number(updateRes.modifiedCount || updateRes.matchedCount || 0);
         assetsGranted += modifiedUsers * resolvedAssets.length;
+        for (const themeSync of autoEquipThemesToSync) {
+          await applyAutoEquipRoomThemeForUsers(ids, themeSync.themeId, themeSync.payload);
+        }
       } catch (err: any) {
         console.error('Bulk asset User.updateMany batch error:', err?.message || err);
         failedCount += usersBatch.length;
@@ -675,13 +625,17 @@ export const sendBulkAssets = async (req: AuthRequest, res: Response) => {
             broadcastId: String(broadcast._id),
             action: 'MyItems',
             screen: 'MyItems',
+            assetId: String(primaryAsset.asset._id),
             category: primaryAsset.asset.category,
             uniqueId: primaryAsset.asset.uniqueId || '',
             assetName: assetNamesSummary,
             assetImage: primaryAsset.asset.imageUrl || primaryAsset.asset.image || '',
+            animationUrl: primaryAsset.asset.animationUrl || '',
             durationDays: primaryAsset.days,
             expiresAt: primaryAsset.expiresAt,
+            autoEquip: Boolean(primaryAsset.autoEquip),
             assetCount: resolvedAssets.length,
+            grantedAssets: grantedAssetsForNotification,
             sentAt: sentAtIso,
           },
           isRead: false,

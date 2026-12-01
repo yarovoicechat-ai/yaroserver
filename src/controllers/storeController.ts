@@ -8,6 +8,11 @@ import Level from '../models/level.model';
 import { EntryEffect } from '../models/entryEffect.model';
 import { VipId } from '../models/vipId.model';
 import { IdentityEntitlement } from '../models/identityEntitlement.model';
+import {
+  buildAutoEquipUpdateForAsset,
+  applyAutoEquipRoomThemeForUsers,
+  serializeGrantedAssetForNotification,
+} from '../utils/assetEquipHelper';
 import { IdentityEffect } from '../models/identityEffect.model';
 import { AuditLog } from '../models/auditLog.model';
 import { AuthRequest } from '../middlewares/authorize.middleware';
@@ -1610,86 +1615,38 @@ export const grantAssetToUser = async (req: AuthRequest, res: Response) => {
 
     targetUser.storeInventory.push(inventoryEntry);
 
-    // If VIP / SVIP / King of Kings
-    if (asset.category === 'VIP' || asset.category === 'King of Kings') {
-      const vipPackage = await syncStoreVipPackage(asset);
-      if (vipPackage) {
-        targetUser.equippedVipId = vipPackage.slug;
-        targetUser.equippedVipExpiresAt = expiresAt;
-        targetUser.ownedVipIds = Array.isArray(targetUser.ownedVipIds) ? targetUser.ownedVipIds : [];
-        if (!targetUser.ownedVipIds.includes(vipPackage.slug)) {
-          targetUser.ownedVipIds.push(vipPackage.slug);
-        }
+    // Canonical Auto-Equip / Auto-Active across ALL categories (including Room Theme, VIP, Badge, Tag, Frame, Entry, Entrance, Bubble, Mic Wave, Tassel, Vehicle, Profile Border)
+    const equipResult = await buildAutoEquipUpdateForAsset(asset, expiresAt, Boolean(autoEquip));
+    if (equipResult.vipSlugToAdd) {
+      targetUser.ownedVipIds = Array.isArray(targetUser.ownedVipIds) ? targetUser.ownedVipIds : [];
+      if (!targetUser.ownedVipIds.includes(equipResult.vipSlugToAdd)) {
+        targetUser.ownedVipIds.push(equipResult.vipSlugToAdd);
       }
     }
-
-    // Auto-equip if requested
-    if (autoEquip) {
-      const cat = normalizeStoreCategory(asset.category);
-      if (cat === 'Frames') {
-        targetUser.equippedFrame = asset.name;
-        targetUser.equippedFrameAsset = {
-          name: asset.name,
-          imageUrl: asset.imageUrl || asset.image || '',
-          animationUrl: asset.animationUrl || '',
-          previewColor: asset.previewColor || '#8B5CF6',
-          expiresAt,
-        };
-      } else if (cat === 'Entrance') {
-        targetUser.equippedEntrance = asset.name;
-        targetUser.equippedEntranceAsset = buildCanonicalAsset(asset, expiresAt);
-      } else if (cat === 'Entry') {
-        targetUser.equippedEntry = asset.name;
-        targetUser.equippedEntryAsset = {
-          name: asset.name,
-          imageUrl: asset.imageUrl || asset.image || '',
-          animationUrl: asset.animationUrl || '',
-          metadata: asset.metadata || {},
-          expiresAt,
-        };
-      } else if (cat === 'Chat Bubble') {
-        targetUser.equippedChatBubble = asset.name;
-        targetUser.equippedChatBubbleAsset = {
-          name: asset.name,
-          textColor: asset.metadata?.textColor || '#FEF3C7',
-          borderColor: asset.metadata?.borderColor || asset.previewColor || '#F59E0B',
-          bgColors: asset.bgColors || ['#78350F', '#B45309', '#D97706'],
-          previewColor: asset.previewColor || '#F59E0B',
-          imageUrl: asset.imageUrl || asset.image || '',
-          expiresAt,
-        };
-      } else if (cat === 'Badge') {
-        targetUser.equippedBadge = asset.name;
-        targetUser.equippedBadgeAsset = buildCanonicalAsset(asset, expiresAt);
-        targetUser.equippedBadges = [targetUser.equippedBadgeAsset];
-      } else if (cat === 'Tag') {
-        targetUser.equippedTag = asset.name;
-        targetUser.equippedTagAsset = buildCanonicalAsset(asset, expiresAt);
-        targetUser.equippedEntryTag = asset.metadata?.tagText || asset.badgeText || asset.name;
-      } else if (cat === 'Mic Wave') {
-        targetUser.equippedMicWave = asset.name;
-      } else if (cat === 'Tassel') {
-        targetUser.equippedTassel = asset.name;
-        targetUser.equippedTasselAsset = {
-          name: asset.name,
-          imageUrl: asset.imageUrl || asset.image || '',
-          animationUrl: asset.animationUrl || '',
-          expiresAt,
-        };
-      } else if (cat === 'Theme') {
-        targetUser.equippedRoomTheme = asset.name;
-      }
+    for (const [field, val] of Object.entries(equipResult.setFields)) {
+      targetUser[field] = val;
     }
 
     await targetUser.save();
 
-    // Send System Message / Notification
+    if (equipResult.isRoomTheme && equipResult.roomThemeAssetPayload) {
+      await applyAutoEquipRoomThemeForUsers(
+        [targetUser._id],
+        String(asset._id),
+        equipResult.roomThemeAssetPayload
+      );
+    }
+
+    // Send System Message / Notification with rich grantedAssets metadata
     const validityText = isUniqueIdGrant
       ? `${days} Days after activation`
       : days > 0 ? `${days} Days` : 'Permanent Lifetime';
+    const activeSuffix = autoEquip && !isUniqueIdGrant ? ' (Auto-Activated)' : '';
     const notifMessage = message?.trim()
       ? message.trim()
-      : `🎁 Congratulations! You have received ${asset.name} (${validityText}) from Admin. Tap View to equip in My Items.`;
+      : `🎁 Congratulations! You have received ${asset.name} [${asset.category}] (${validityText})${activeSuffix} from Admin. Tap View to inspect in My Items.`;
+
+    const serializedAsset = serializeGrantedAssetForNotification(asset, days, expiresAt, Boolean(autoEquip && !isUniqueIdGrant));
 
     await createNotification(
       String(targetUser._id),
@@ -1699,12 +1656,16 @@ export const grantAssetToUser = async (req: AuthRequest, res: Response) => {
       {
         action: 'MyItems',
         screen: 'MyItems',
+        assetId: String(asset._id),
         category: asset.category,
         uniqueId: asset.uniqueId || '',
         assetName: asset.name,
-        assetImage: asset.imageUrl || asset.image || '',
+        assetImage: serializedAsset.imageUrl,
+        animationUrl: serializedAsset.animationUrl,
         durationDays: days,
         expiresAt,
+        autoEquip: Boolean(autoEquip && !isUniqueIdGrant),
+        grantedAssets: [serializedAsset],
       }
     );
 

@@ -230,14 +230,17 @@ const normalizeItemCategory = (value: string = "") => {
 
 const canonicalRoomAsset = (item: any, expiresAt?: Date | null) => {
   const metadata = item?.metadata || {};
+  const rawImg = String(item?.imageUrl || item?.image || "");
+  const rawAnim = String(item?.animationUrl || metadata.animationUrl || "");
+  const inferredAnim = rawAnim || (/\.(svga|gif|webp|mp4|webm)(?:[?#]|$)/i.test(rawImg) ? rawImg : "");
   return {
     id: String(item?._id || item?.id || ""),
     itemId: String(item?._id || item?.id || ""),
     name: item?.name || "",
     category: item?.category || "",
-    imageUrl: item?.imageUrl || "",
-    coverImage: item?.imageUrl || metadata.coverImage || "",
-    animationUrl: item?.animationUrl || "",
+    imageUrl: rawImg,
+    coverImage: rawImg || metadata.coverImage || "",
+    animationUrl: inferredAnim,
     previewColor: item?.previewColor || metadata.previewColor || "",
     bgColors: item?.bgColors || metadata.bgColors || [],
     icon: item?.icon || metadata.icon || "",
