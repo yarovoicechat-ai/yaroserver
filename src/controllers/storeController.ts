@@ -105,7 +105,7 @@ const serializeStoreItem = (item: any) => {
   };
 };
 
-const normalizeStoreCategory = (value: string = '') => {
+export const normalizeStoreCategory = (value: string = '') => {
   const category = value.trim().toLowerCase();
   if (['frame', 'frames'].includes(category)) return 'Frames';
   if (['entry', 'entry effect', 'entry effects'].includes(category)) return 'Entry';
@@ -127,7 +127,7 @@ const toCatalogSlug = (value: string = '') =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '') || `vip-${Date.now().toString(36)}`;
 
-const syncStoreVipPackage = async (item: any) => {
+export const syncStoreVipPackage = async (item: any) => {
   if (!item || !['VIP', 'King of Kings'].includes(String(item.category || ''))) return null;
 
   const metadata = item.metadata || {};
@@ -210,7 +210,7 @@ const syncStoreVipPackage = async (item: any) => {
   return vip;
 };
 
-const buildCanonicalAsset = (item: any, expiresAt?: Date | null) => {
+export const buildCanonicalAsset = (item: any, expiresAt?: Date | null) => {
   const plain = typeof item?.toObject === 'function' ? item.toObject() : item;
   const metadata = plain?.metadata || {};
   const img = plain?.imageUrl || plain?.image || '';
@@ -1751,7 +1751,7 @@ export const grantAssetToUser = async (req: AuthRequest, res: Response) => {
 
 export const getAssetGrantHistoryAdmin = async (req: Request, res: Response) => {
   try {
-    const logs = await AuditLog.find({ action: 'GRANT_ASSET' })
+    const logs = await AuditLog.find({ action: { $in: ['GRANT_ASSET', 'BULK_GRANT_ASSET'] } })
       .populate('adminId', 'name email userId')
       .sort({ createdAt: -1 })
       .limit(50)

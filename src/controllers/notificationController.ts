@@ -4,6 +4,7 @@ import { User } from "../models/user.model";
 import sendResponse from "../utils/reponse";
 import { AuthRequest } from "../middlewares/authorize.middleware";
 import { getIO, getUserRoom } from "../sockets";
+import { buildAudienceQuery } from "../utils/audienceResolver";
 
 // Helper to create notification internally
 export const createNotification = async (
@@ -128,24 +129,24 @@ export const getSystemMessages = async (req: AuthRequest, res: Response) => {
 // POST /api/admin/system-messages OR /api/notifications/send-system
 export const sendSystemNotification = async (req: AuthRequest, res: Response) => {
     try {
-        const { title, message, content, targetGroup = 'all' } = req.body;
+        const { title, message, content, targetGroup = 'all', targetType, roles = [], userIds = [], filters = {} } = req.body;
         const msgText = message || content;
         if (!title || !msgText) {
             return sendResponse(res, 400, false, "Title and message content are required");
         }
 
-        let query: any = {};
-        if (targetGroup === 'hosts') {
-            query.role = 'host';
-        } else if (targetGroup === 'vip') {
-            query.isVip = true;
-        } else if (targetGroup === 'sellers') {
-            query.role = 'seller';
-        }
+        const effectiveTargetType = targetType || (targetGroup === 'sellers' ? 'specific_roles' : targetGroup);
+        const effectiveRoles = targetGroup === 'sellers' && (!roles || roles.length === 0) ? ['coinSeller'] : roles;
+        const resolved = buildAudienceQuery({
+            targetType: effectiveTargetType,
+            roles: effectiveRoles,
+            userIds,
+            filters,
+        });
 
-        const users: any[] = await User.find(query).select('_id fcmToken').lean();
+        const users: any[] = await User.find(resolved.query).select('_id fcmToken').lean();
         if (!users.length) {
-            return sendResponse(res, 404, false, "No target users found for this group filter");
+            return sendResponse(res, 404, false, `No target users found for "${resolved.label}"`);
         }
 
         const notificationDocs = users.map((u: any) => ({
@@ -153,7 +154,7 @@ export const sendSystemNotification = async (req: AuthRequest, res: Response) =>
             title,
             message: msgText,
             type: 'system',
-            data: { targetGroup, sentAt: new Date().toISOString() },
+            data: { targetGroup, targetType: resolved.targetType, targetRoles: resolved.normalizedRoles, sentAt: new Date().toISOString() },
             isRead: false
         }));
 

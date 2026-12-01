@@ -355,9 +355,21 @@ router.post('/default-bios', verifyToken, createDefaultBio);
 router.patch('/default-bios/:id', verifyToken, updateDefaultBio);
 router.delete('/default-bios/:id', verifyToken, deleteDefaultBio);
 
-// System Messages Broadcast
+// System Messages & Bulk Asset Broadcast Center
 import { sendSystemNotification } from '../controllers/notificationController';
-router.post('/system-messages', verifyToken, sendSystemNotification as any);
+import {
+  previewBroadcastAudience,
+  sendBulkSystemMessage,
+  sendBulkAssets,
+  getBulkBroadcastHistory,
+} from '../controllers/bulkBroadcastController';
+
+const broadcastManagers = requireRoles('owner', 'superAdmin', 'admin', 'operator');
+router.post('/system-messages', verifyToken, broadcastManagers, sendSystemNotification as any);
+router.post('/broadcast/preview', verifyToken, broadcastManagers, previewBroadcastAudience as any);
+router.post('/broadcast/send-message', verifyToken, broadcastManagers, sendBulkSystemMessage as any);
+router.post('/broadcast/send-assets', verifyToken, broadcastManagers, sendBulkAssets as any);
+router.get('/broadcast/history', verifyToken, broadcastManagers, getBulkBroadcastHistory as any);
 
 // ============ Event/Offer Broadcast Route ============
 import { broadcastEvent, getActivityEvents, createActivityEvent, publishActivityEvent, closeActivityEvent } from '../controllers/managementController';
