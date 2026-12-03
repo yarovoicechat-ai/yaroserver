@@ -1025,6 +1025,21 @@ router.post('/app-access/toggle', verifyToken, requireRoles('owner', 'operator',
   }
 });
 
+import {
+  getUnifiedRoleList,
+  getMemberDownlineAndPerformance,
+  toggleUnifiedMemberBlock,
+  resetUnifiedMemberPassword,
+  deleteUnifiedMember,
+} from '../controllers/roleHierarchyListController';
+
+// Unified Role Directory, Recursive Downline & Performance Analytics
+router.get('/roles/:roleKey/list', verifyToken, getUnifiedRoleList);
+router.get('/roles/member/:id/downline', verifyToken, getMemberDownlineAndPerformance);
+router.patch('/roles/member/:id/toggle-block', verifyToken, toggleUnifiedMemberBlock);
+router.post('/roles/member/:id/reset-password', verifyToken, resetUnifiedMemberPassword);
+router.delete('/roles/member/:id', verifyToken, deleteUnifiedMember);
+
 // ==========================================
 // 👑 OWNER-ONLY MODULES: TEST/FAKE IDS, ROOM IDS, DATA CLEANUP
 // ==========================================
