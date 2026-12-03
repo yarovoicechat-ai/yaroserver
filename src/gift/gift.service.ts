@@ -7,6 +7,7 @@ import { CoinsTransaction } from '../models/spentCoinModel';
 import { TransactionType } from '../constants/user';
 import { giftSettlement, GIFT_COMMISSION_PERCENT } from '../utils/giftSettlement';
 import { capturePKGift, notifyPKGift } from '../services/roomPk.service';
+import { recordRoomEventGiftSending } from '../controllers/roomEventController';
 import { broadcastGiftSuccess } from './gift.socket';
 import { LevelService } from '../services/level.service';
 import { RoomTaskService } from '../services/roomTask.service';
@@ -620,6 +621,11 @@ export class GiftService {
 
     // Optional legacy transaction log
     await notifyPKGift(pkMeta).catch(error => console.warn('[RoomPK] Gift score notification:', error?.message));
+    if (roomId && totalDiamonds > 0) {
+      await recordRoomEventGiftSending(String(roomId), String(sender._id), totalDiamonds).catch((error) =>
+        console.warn('[RoomEvent] Gift sending track warning:', error?.message)
+      );
+    }
     try {
       await CoinsTransaction.create({
         userId: sender._id,

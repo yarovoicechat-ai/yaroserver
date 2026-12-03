@@ -8,7 +8,64 @@ import { createNotification } from './notificationController';
 import sendResponse from '../utils/reponse';
 import { getIO } from '../sockets';
 
-const EVENT_CREATE_DIAMOND_FEE = 15;
+const EVENT_CREATE_COIN_FEE = 50;
+
+/**
+ * Record real-time coins sent inside a voice room during active Room Events.
+ * Called automatically from GiftService.sendGift whenever a user sends gifts in a room.
+ */
+export const recordRoomEventGiftSending = async (
+    rawRoomId: string,
+    senderId: string | mongoose.Types.ObjectId,
+    coinsAmount: number
+): Promise<void> => {
+    try {
+        const cleanRoom = String(rawRoomId || '').trim();
+        const amount = Math.max(0, Number(coinsAmount) || 0);
+        if (!cleanRoom || amount <= 0 || !senderId) return;
+
+        const room = await findRoomFlexible(cleanRoom);
+        if (!room) return;
+
+        const senderObjId = mongoose.Types.ObjectId.isValid(String(senderId))
+            ? new mongoose.Types.ObjectId(String(senderId))
+            : null;
+        const now = new Date();
+
+        // Match any active/live/in_review/upcoming event for this room whose end time hasn't passed
+        const activeEvents = await RoomEvent.find({
+            roomId: room._id,
+            status: { $in: ['in_review', 'upcoming', 'live'] },
+            $or: [{ endAt: { $exists: false } }, { endAt: null }, { endAt: { $gte: now } }],
+        }).select('_id channelName totalCoinsSent');
+
+        if (!activeEvents.length) return;
+
+        const updateOp: any = { $inc: { totalCoinsSent: amount } };
+        if (senderObjId) {
+            updateOp.$addToSet = { uniqueSenders: senderObjId };
+        }
+
+        await RoomEvent.updateMany(
+            { _id: { $in: activeEvents.map((e) => e._id) } },
+            updateOp
+        );
+
+        try {
+            const io = getIO();
+            for (const ev of activeEvents) {
+                io.to(room.channelName).emit('room:event_coins_updated', {
+                    eventId: String(ev._id),
+                    roomId: String(room._id),
+                    totalCoinsSent: (ev.totalCoinsSent || 0) + amount,
+                    addedCoins: amount,
+                });
+            }
+        } catch (_) {}
+    } catch (err: any) {
+        console.warn('[RoomEvent] recordRoomEventGiftSending warning:', err?.message || err);
+    }
+};
 
 const findRoomFlexible = async (rawRoomId: string) => {
     const clean = String(rawRoomId || '').trim();
@@ -84,10 +141,10 @@ export const createRoomEvent = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 403, false, "Only room owner or admin can create events");
         }
 
-        // Atomic 15 Diamonds deduction (spending wallet is User.diamonds)
+        // Atomic 50 Coins deduction (spending wallet is User.diamonds)
         const updatedUser = await User.findOneAndUpdate(
-            { _id: user._id, diamonds: { $gte: EVENT_CREATE_DIAMOND_FEE } },
-            { $inc: { diamonds: -EVENT_CREATE_DIAMOND_FEE } },
+            { _id: user._id, diamonds: { $gte: EVENT_CREATE_COIN_FEE } },
+            { $inc: { diamonds: -EVENT_CREATE_COIN_FEE } },
             { new: true }
         ).select('diamonds coins name userName image gender age');
 
@@ -96,7 +153,7 @@ export const createRoomEvent = async (req: AuthRequest, res: Response) => {
                 res,
                 400,
                 false,
-                `Insufficient balance. Creating an event requires ${EVENT_CREATE_DIAMOND_FEE} Diamonds.`
+                `Insufficient balance. Creating an event requires ${EVENT_CREATE_COIN_FEE} Coins.`
             );
         }
 
@@ -112,7 +169,10 @@ export const createRoomEvent = async (req: AuthRequest, res: Response) => {
             description: String(description || '').trim(),
             tag: String(tag || '').trim(),
             imageUrl: imageUrl || room.coverImage || '',
-            diamondFee: EVENT_CREATE_DIAMOND_FEE,
+            coinFee: EVENT_CREATE_COIN_FEE,
+            diamondFee: EVENT_CREATE_COIN_FEE,
+            totalCoinsSent: 0,
+            uniqueSenders: [],
             startAt: parsedStart,
             endAt: parsedEnd,
             createdBy: user._id,

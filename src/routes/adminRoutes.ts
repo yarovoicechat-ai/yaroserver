@@ -373,6 +373,13 @@ router.get('/broadcast/history', verifyToken, broadcastManagers, getBulkBroadcas
 
 // ============ Event/Offer Broadcast Route ============
 import { broadcastEvent, getActivityEvents, createActivityEvent, updateActivityEvent, deleteActivityEvent, publishActivityEvent, closeActivityEvent } from '../controllers/managementController';
+import {
+    adminListEventVolunteerTasks,
+    adminCreateEventVolunteerTask,
+    adminUpdateEventVolunteerTask,
+    adminDeleteEventVolunteerTask,
+    adminSeedEventVolunteerDefaults,
+} from '../controllers/eventVolunteerController';
 router.get('/events', verifyToken, getActivityEvents);
 router.post('/events', verifyToken, createActivityEvent);
 router.patch('/events/:id', verifyToken, updateActivityEvent);
@@ -380,6 +387,13 @@ router.delete('/events/:id', verifyToken, deleteActivityEvent);
 router.post('/events/:id/publish', verifyToken, publishActivityEvent);
 router.patch('/events/:id/close', verifyToken, closeActivityEvent);
 router.post('/events/broadcast', verifyToken, broadcastEvent);
+
+// ============ Event Volunteer Tasks & Rewards Management ============
+router.get('/event-volunteer/tasks', verifyToken, adminListEventVolunteerTasks);
+router.post('/event-volunteer/tasks', verifyToken, adminCreateEventVolunteerTask);
+router.patch('/event-volunteer/tasks/:id', verifyToken, adminUpdateEventVolunteerTask);
+router.delete('/event-volunteer/tasks/:id', verifyToken, adminDeleteEventVolunteerTask);
+router.post('/event-volunteer/seed-defaults', verifyToken, adminSeedEventVolunteerDefaults);
 
 import {
   listOperators, getOperator, toggleOperatorBlock, deleteOperator, resetOperatorPassword,
