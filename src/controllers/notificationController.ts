@@ -11,7 +11,7 @@ export const createNotification = async (
     userId: string,
     title: string,
     message: string,
-    type: 'system' | 'promo' | 'transaction' | 'event' | 'follow' = 'system',
+    type: 'system' | 'promo' | 'transaction' | 'event' | 'follow' | 'official' = 'system',
     data: Record<string, unknown> = {}
 ) => {
     try {
@@ -25,12 +25,16 @@ export const createNotification = async (
         } catch (socketError) {
             console.warn("Notification saved; live socket update deferred", socketError);
         }
-        if (type === 'system') {
+        if (type === 'system' || type === 'official') {
             const user = await User.findById(userId).select('fcmToken').lean();
             if (user?.fcmToken) {
                 const { sendPushNotification } = await import('../utils/pushNotification');
                 await sendPushNotification([user.fcmToken], { title, body: message,
-                    data: { type: 'system', action: 'open_system_messages', notificationId: String(notification?._id || '') } });
+                    data: {
+                        type,
+                        action: type === 'official' ? 'open_yaro_official' : 'open_system_messages',
+                        notificationId: String(notification?._id || ''),
+                    } });
             }
         }
     } catch (error) {
@@ -46,7 +50,7 @@ export const getMyNotifications = async (req: AuthRequest, res: Response) => {
         const limit = parseInt(req.query.limit as string) || 20;
         const skip = (page - 1) * limit;
         const requestedType = String(req.query.type || '').trim().toLowerCase();
-        const allowedTypes = ['system', 'promo', 'transaction', 'event', 'follow'];
+        const allowedTypes = ['system', 'promo', 'transaction', 'event', 'follow', 'official'];
         const notificationFilter: any = {
             userId,
             type: { $ne: 'call' },

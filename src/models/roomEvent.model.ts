@@ -15,7 +15,10 @@ export interface IRoomEvent extends Document {
     endAt?: Date;
     createdBy: mongoose.Types.ObjectId;
     subscribers: mongoose.Types.ObjectId[];
-    status: 'in_review' | 'upcoming' | 'live' | 'ended' | 'cancelled';
+    status: 'in_review' | 'upcoming' | 'live' | 'ended' | 'cancelled' | 'rejected';
+    rejectionReason?: string;
+    reviewedBy?: mongoose.Types.ObjectId;
+    reviewedAt?: Date;
     createdAt: Date;
     updatedAt: Date;
 }
@@ -37,10 +40,13 @@ const RoomEventSchema = new Schema<IRoomEvent>({
     subscribers: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     status: {
         type: String,
-        enum: ['in_review', 'upcoming', 'live', 'ended', 'cancelled'],
+        enum: ['in_review', 'upcoming', 'live', 'ended', 'cancelled', 'rejected'],
         default: 'in_review',
         index: true,
     },
+    rejectionReason: { type: String, default: '' },
+    reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    reviewedAt: { type: Date },
 }, { timestamps: true });
 
 RoomEventSchema.index({ roomId: 1, status: 1, startAt: 1 });

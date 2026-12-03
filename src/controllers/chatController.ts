@@ -421,7 +421,7 @@ export const shareToInboxController = async (req: AuthRequest, res: Response) =>
   try {
     const { id, userId: reqUserId } = req.user || {};
     const userId = id || reqUserId;
-    const { recipientIds, kind, id: targetId, name, image, url, message: customMessage } = req.body;
+    const { recipientIds, kind, id: targetId, name, image, url, category, message: customMessage } = req.body;
 
     if (!userId) return sendResponse(res, 401, false, 'User session is invalid');
     if (!Array.isArray(recipientIds) || recipientIds.length === 0) {
@@ -441,6 +441,7 @@ export const shareToInboxController = async (req: AuthRequest, res: Response) =>
       id: String(targetId),
       name: String(name || (kind === 'room' ? 'Voice Room' : 'Yaro User')),
       image: image || '',
+      category: String(category || (kind === 'room' ? 'Chat' : '')),
       url: shareUrl,
     };
 

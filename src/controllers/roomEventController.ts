@@ -279,7 +279,7 @@ export const getRoomEvents = async (req: AuthRequest, res: Response) => {
 
         const events = await RoomEvent.find({
             roomId: room._id,
-            status: { $in: ['in_review', 'upcoming', 'live'] },
+            status: { $in: ['in_review', 'upcoming', 'live', 'ended'] },
         })
             .populate('roomId', 'title channelName coverImage')
             .populate('createdBy', 'userId name userName image gender age')
@@ -288,18 +288,188 @@ export const getRoomEvents = async (req: AuthRequest, res: Response) => {
             .limit(20)
             .lean();
 
-        const formatted = events.map((ev: any) => ({
-            ...ev,
-            subscribersCount: ev.subscribers?.length || 0,
-            isSubscribed: currentUserId
-                ? ev.subscribers?.some((sub: any) => String(sub?._id || sub) === String(currentUserId))
-                : false,
-        }));
+        const nowMs = Date.now();
+        const formatted = events.map((ev: any) => {
+            const startMs = ev.startAt ? new Date(ev.startAt).getTime() : 0;
+            const endMs = ev.endAt ? new Date(ev.endAt).getTime() : 0;
+            let effectiveStatus = ev.status;
+            if (ev.status === 'upcoming' || ev.status === 'live') {
+                if (endMs && nowMs > endMs) {
+                    effectiveStatus = 'ended';
+                } else if (startMs && nowMs >= startMs) {
+                    effectiveStatus = 'live';
+                }
+            }
+            return {
+                ...ev,
+                status: effectiveStatus,
+                subscribersCount: ev.subscribers?.length || 0,
+                isSubscribed: currentUserId
+                    ? ev.subscribers?.some((sub: any) => String(sub?._id || sub) === String(currentUserId))
+                    : false,
+            };
+        });
 
         return sendResponse(res, 200, true, "Room events retrieved", { events: formatted });
     } catch (error: any) {
         console.error("Error fetching room events:", error);
         return sendResponse(res, 500, false, error.message || "Failed to fetch room events");
+    }
+};
+
+// ============================================================================
+// ADMIN PANEL: REVIEW ROOM EVENTS (ACCEPT / REJECT + YARO OFFICIAL NOTICE)
+// ============================================================================
+
+const canReviewRoomEvents = (user: any) =>
+    ['owner', 'operator', 'superadmin', 'super_admin', 'admin'].includes(String(user?.role || '').toLowerCase());
+
+/**
+ * List all user-created Room Events for Admin / Management Panel review
+ * GET /api/admin/room-events
+ */
+export const adminGetRoomEvents = async (req: AuthRequest, res: Response) => {
+    try {
+        if (!canReviewRoomEvents(req.user)) {
+            return sendResponse(res, 403, false, 'Admin access required');
+        }
+        const statusFilter = String(req.query.status || '').trim();
+        const query: any = {};
+        if (statusFilter && statusFilter !== 'all') {
+            query.status = statusFilter;
+        }
+
+        const events = await RoomEvent.find(query)
+            .populate('roomId', 'title channelName coverImage uniqueId')
+            .populate('createdBy', 'userId name userName image')
+            .populate('reviewedBy', 'name userId role')
+            .sort({ createdAt: -1 })
+            .limit(100)
+            .lean();
+
+        const nowMs = Date.now();
+        const formatted = events.map((ev: any) => {
+            const startMs = ev.startAt ? new Date(ev.startAt).getTime() : 0;
+            const endMs = ev.endAt ? new Date(ev.endAt).getTime() : 0;
+            let liveStatus = ev.status;
+            if (ev.status === 'upcoming' || ev.status === 'live') {
+                if (endMs && nowMs > endMs) liveStatus = 'ended';
+                else if (startMs && nowMs >= startMs) liveStatus = 'live';
+            }
+            return {
+                ...ev,
+                effectiveStatus: liveStatus,
+                subscribersCount: Array.isArray(ev.subscribers) ? ev.subscribers.length : 0,
+            };
+        });
+
+        return sendResponse(res, 200, true, 'Room events fetched for review', formatted);
+    } catch (error: any) {
+        return sendResponse(res, 500, false, error.message || 'Failed to load room events');
+    }
+};
+
+/**
+ * Approve a Room Event -> becomes Live / Upcoming and sends notification to Yaro Official
+ * POST /api/admin/room-events/:id/approve
+ */
+export const adminApproveRoomEvent = async (req: AuthRequest, res: Response) => {
+    try {
+        if (!canReviewRoomEvents(req.user)) {
+            return sendResponse(res, 403, false, 'Admin access required');
+        }
+        const event = await RoomEvent.findById(req.params.id);
+        if (!event) return sendResponse(res, 404, false, 'Room event not found');
+
+        const now = new Date();
+        const goLiveNow = req.body?.goLiveNow !== false;
+        const startMs = event.startAt ? new Date(event.startAt).getTime() : now.getTime();
+        const newStatus: 'live' | 'upcoming' = goLiveNow || now.getTime() >= startMs ? 'live' : 'upcoming';
+
+        event.status = newStatus;
+        event.rejectionReason = '';
+        event.reviewedBy = (req.user?._id || (req.user as any)?.id) as any;
+        event.reviewedAt = now;
+        await event.save();
+
+        // Notify event creator in "Yaro Official"
+        const roomChannel = String(event.channelName || event.roomId || '');
+        await createNotification(
+            String(event.createdBy),
+            `🎉 Event Approved: ${event.title}`,
+            `Congratulations! Your room event "${event.title}" has been approved by Yaro Official and is now ${newStatus === 'live' ? 'LIVE!' : 'scheduled & visible.'}`,
+            'official',
+            {
+                action: 'open_room',
+                roomId: roomChannel,
+                eventId: String(event._id),
+                eventStatus: newStatus,
+                imageUrl: event.imageUrl || '',
+            }
+        );
+
+        try {
+            if (event.channelName) {
+                getIO().to(event.channelName).emit('room:event_updated', {
+                    eventId: String(event._id),
+                    status: newStatus,
+                });
+            }
+        } catch (_) {}
+
+        return sendResponse(res, 200, true, `Event approved (${newStatus}) and Yaro Official notification sent!`, event);
+    } catch (error: any) {
+        return sendResponse(res, 500, false, error.message || 'Failed to approve room event');
+    }
+};
+
+/**
+ * Reject a Room Event -> marks rejected and sends notification to Yaro Official
+ * POST /api/admin/room-events/:id/reject
+ */
+export const adminRejectRoomEvent = async (req: AuthRequest, res: Response) => {
+    try {
+        if (!canReviewRoomEvents(req.user)) {
+            return sendResponse(res, 403, false, 'Admin access required');
+        }
+        const event = await RoomEvent.findById(req.params.id);
+        if (!event) return sendResponse(res, 404, false, 'Room event not found');
+
+        const reason = String(req.body?.reason || 'Did not meet official event guidelines').trim();
+        event.status = 'rejected';
+        event.rejectionReason = reason;
+        event.reviewedBy = (req.user?._id || (req.user as any)?.id) as any;
+        event.reviewedAt = new Date();
+        await event.save();
+
+        // Notify event creator in "Yaro Official"
+        await createNotification(
+            String(event.createdBy),
+            `❌ Event Rejected: ${event.title}`,
+            `Your room event "${event.title}" was rejected by Yaro Official. Reason: ${reason}`,
+            'official',
+            {
+                action: 'open_event',
+                roomId: String(event.channelName || event.roomId || ''),
+                eventId: String(event._id),
+                eventStatus: 'rejected',
+                reason,
+                imageUrl: event.imageUrl || '',
+            }
+        );
+
+        try {
+            if (event.channelName) {
+                getIO().to(event.channelName).emit('room:event_updated', {
+                    eventId: String(event._id),
+                    status: 'rejected',
+                });
+            }
+        } catch (_) {}
+
+        return sendResponse(res, 200, true, 'Event rejected and Yaro Official notification sent!', event);
+    } catch (error: any) {
+        return sendResponse(res, 500, false, error.message || 'Failed to reject room event');
     }
 };
 

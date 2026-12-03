@@ -380,6 +380,11 @@ import {
     adminDeleteEventVolunteerTask,
     adminSeedEventVolunteerDefaults,
 } from '../controllers/eventVolunteerController';
+import {
+    adminGetRoomEvents,
+    adminApproveRoomEvent,
+    adminRejectRoomEvent,
+} from '../controllers/roomEventController';
 router.get('/events', verifyToken, getActivityEvents);
 router.post('/events', verifyToken, createActivityEvent);
 router.patch('/events/:id', verifyToken, updateActivityEvent);
@@ -387,6 +392,11 @@ router.delete('/events/:id', verifyToken, deleteActivityEvent);
 router.post('/events/:id/publish', verifyToken, publishActivityEvent);
 router.patch('/events/:id/close', verifyToken, closeActivityEvent);
 router.post('/events/broadcast', verifyToken, broadcastEvent);
+
+// ============ Room Events Review (Accept / Reject + Yaro Official Notice) ============
+router.get('/room-events', verifyToken, adminGetRoomEvents);
+router.post('/room-events/:id/approve', verifyToken, adminApproveRoomEvent);
+router.post('/room-events/:id/reject', verifyToken, adminRejectRoomEvent);
 
 // ============ Event Volunteer Tasks & Rewards Management ============
 router.get('/event-volunteer/tasks', verifyToken, adminListEventVolunteerTasks);
