@@ -12,10 +12,15 @@ import { getActiveSellerPricing } from './sellerController';
 import sendResponse from '../utils/reponse';
 
 const BEANS_PER_UNIT = 10000;
-const OFFLINE_COINS_PER_UNIT = 9500;
 const MIN_EXCHANGE_BEANS = 10;
 const RECOMMEND_MIN_OFFLINE_COINS = 500000;
 const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
+
+function getExchangeRateForLevel(level?: SellerLevelType | string) {
+  if (level === 'Senior Seller') return { beansPerUnit: BEANS_PER_UNIT, coinsPerUnit: 10000 };
+  if (level === 'Standard Seller') return { beansPerUnit: BEANS_PER_UNIT, coinsPerUnit: 9700 };
+  return { beansPerUnit: BEANS_PER_UNIT, coinsPerUnit: 9500 };
+}
 
 const isUserSellerEligible = (u: any): boolean => {
   const role = String(u?.role || '').toLowerCase();
@@ -243,10 +248,7 @@ export const getCoinSellerOverview = async (req: AuthRequest, res: Response) => 
         topRankAvatars,
       },
       commission,
-      exchangeRate: {
-        beansPerUnit: BEANS_PER_UNIT,
-        coinsPerUnit: OFFLINE_COINS_PER_UNIT,
-      },
+      exchangeRate: getExchangeRateForLevel(profile.sellerLevel),
     });
   } catch (error: any) {
     console.error('Error loading coin seller overview:', error);
@@ -651,13 +653,15 @@ export const exchangeBeansToOfflineCoins = async (req: AuthRequest, res: Respons
       return sendResponse(res, 400, false, `Please enter at least ${MIN_EXCHANGE_BEANS} Beans`);
     }
 
-    const offlineCoinsOut = Math.floor((rawBeans * OFFLINE_COINS_PER_UNIT) / BEANS_PER_UNIT);
+    const sellerDoc = await User.findById(authUser.id);
+    if (!sellerDoc || sellerDoc.isDeleted) return sendResponse(res, 404, false, 'Seller account not found');
+    const profile = await ensureSellerProfile(sellerDoc);
+    const rate = getExchangeRateForLevel(profile.sellerLevel);
+    const offlineCoinsOut = Math.floor((rawBeans * rate.coinsPerUnit) / rate.beansPerUnit);
     if (offlineCoinsOut < 1) {
       return sendResponse(res, 400, false, 'Entered Beans amount is too small to convert to at least 1 Offline Coin');
     }
 
-    const sellerDoc = await User.findById(authUser.id);
-    if (!sellerDoc || sellerDoc.isDeleted) return sendResponse(res, 404, false, 'Seller account not found');
     if (Number(sellerDoc.coins || 0) < rawBeans) {
       return sendResponse(res, 400, false, `Insufficient Beans. Available: ${Number(sellerDoc.coins || 0).toLocaleString()}`);
     }
@@ -697,7 +701,7 @@ export const exchangeBeansToOfflineCoins = async (req: AuthRequest, res: Respons
             balanceAfter: closingOffline,
             status: 'SUCCESS',
             referenceId: txId,
-            metadata: { beansSpent: rawBeans, offlineCoinsReceived: offlineCoinsOut, rate: '10000:9500' },
+            metadata: { beansSpent: rawBeans, offlineCoinsReceived: offlineCoinsOut, rate: `${rate.beansPerUnit}:${rate.coinsPerUnit}` },
           },
         ],
         opts
@@ -1075,13 +1079,11 @@ export const quitCoinSellerRole = async (req: AuthRequest, res: Response) => {
     const sellerDoc = await User.findById(authUser.id);
     if (!sellerDoc) return sendResponse(res, 404, false, 'User not found');
 
-    if (Number(sellerDoc.sellerCoins || 0) > 0) {
-      return sendResponse(
-        res,
-        400,
-        false,
-        `You still have ${Number(sellerDoc.sellerCoins).toLocaleString()} Offline Coins remaining. Please transfer or clear your stock before quitting.`
-      );
+    const remainingOffline = Number(sellerDoc.sellerCoins || 0);
+    if (remainingOffline > 0) {
+      // Per CoinSeller Rule #2: closing account transfers remaining Offline Coins to own Coins account
+      sellerDoc.diamonds = Number(sellerDoc.diamonds || 0) + remainingOffline;
+      sellerDoc.sellerCoins = 0;
     }
 
     sellerDoc.isCoinSeller = false;
