@@ -225,6 +225,7 @@ export interface UserInterface extends Document {
   levelRewardClaims?: string[];
   isHost?: boolean;
   hostStatus?: string;
+  hostCode?: string;
   isApprovedHost?: boolean;
   isHostApproved?: boolean;
   hostingApproved?: boolean;

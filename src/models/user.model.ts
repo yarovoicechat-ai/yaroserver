@@ -270,6 +270,7 @@ const userSchema = new Schema<UserInterface>(
     deviceId: { type: String, default: "" },
     isHost: { type: Boolean, default: false, index: true },
     hostStatus: { type: String, default: "" },
+    hostCode: { type: String, unique: true, sparse: true, index: true },
     isApprovedHost: { type: Boolean, default: false },
     isHostApproved: { type: Boolean, default: false },
     hostingApproved: { type: Boolean, default: false },

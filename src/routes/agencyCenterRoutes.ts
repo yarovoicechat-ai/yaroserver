@@ -12,10 +12,20 @@ import {
     banAgencyAdmin,
     deleteAgencyAdmin,
     banHostAdmin,
-    removeHostFromAgencyAdmin
+    removeHostFromAgencyAdmin,
+    getJoinAgencyInfo,
+    searchAgencyByUserId,
+    requestJoinAgency,
+    acceptAgencyInvitation,
+    declineAgencyInvitation
 } from '../controllers/agencyCenterController';
 
 const router = Router();
+
+// Join Agency (for ALL users - Method 1 search/apply + Method 2 unique Host Code & invitations)
+router.get('/join-info', verifyToken, getJoinAgencyInfo);
+router.get('/search', verifyToken, searchAgencyByUserId);
+router.post('/join-request', verifyToken, requestJoinAgency);
 
 // Host Center (for host to see their agency number, name, logo)
 router.get('/host-center', verifyToken, getHostCenter);
@@ -27,6 +37,8 @@ router.post('/invite-host', verifyToken, inviteHostByAgency);
 // Host Invitations and Applications
 router.get('/invitations/my', verifyToken, getMyHostInvitations);
 router.post('/invitations/:id/apply', verifyToken, submitHostApplication);
+router.post('/invitations/:id/accept', verifyToken, acceptAgencyInvitation);
+router.post('/invitations/:id/decline', verifyToken, declineAgencyInvitation);
 router.post('/invitations/:id/approve', verifyToken, approveHostByAgency);
 router.post('/invitations/:id/reject', verifyToken, rejectHostByAgency);
 

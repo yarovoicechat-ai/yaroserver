@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { AuthRequest } from '../middlewares/authorize.middleware';
 import { User } from '../models/user.model';
@@ -7,6 +8,48 @@ import { HostInvitation } from '../models/hostInvitation.model';
 import { createNotification } from './notificationController';
 import { UserRole } from '../constants/user';
 import sendResponse from '../utils/reponse';
+
+const HOST_CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/**
+ * Generates a cryptographically random 6-char Host Code guaranteed unique across all users.
+ */
+async function generateUniqueHostCode(): Promise<string> {
+    for (let attempt = 0; attempt < 15; attempt++) {
+        const bytes = crypto.randomBytes(6);
+        let code = '';
+        for (let i = 0; i < 6; i++) {
+            code += HOST_CODE_ALPHABET[bytes[i] % HOST_CODE_ALPHABET.length];
+        }
+        const exists = await User.exists({ hostCode: code });
+        if (!exists) return code;
+    }
+    return `y${Date.now().toString(36).slice(-5).toUpperCase()}`;
+}
+
+/**
+ * Ensures a user has a permanent, unique per-user hostCode stored in MongoDB.
+ */
+export async function ensureUserHostCode(userId: mongoose.Types.ObjectId | string): Promise<string> {
+    const existing: any = await User.findById(userId).select('hostCode').lean();
+    if (existing?.hostCode && String(existing.hostCode).trim()) {
+        return String(existing.hostCode).trim();
+    }
+    const newCode = await generateUniqueHostCode();
+    const updated: any = await User.findOneAndUpdate(
+        {
+            _id: userId,
+            $or: [{ hostCode: { $exists: false } }, { hostCode: null }, { hostCode: '' }],
+        },
+        { $set: { hostCode: newCode } },
+        { new: true }
+    ).select('hostCode').lean();
+    if (updated?.hostCode) {
+        return String(updated.hostCode).trim();
+    }
+    const refreshed: any = await User.findById(userId).select('hostCode').lean();
+    return String(refreshed?.hostCode || newCode).trim();
+}
 
 // Default Commission Tiers (Target Beans/Revenue -> % Commission)
 export const DEFAULT_COMMISSION_TIERS = [
@@ -116,7 +159,7 @@ export const inviteHostByAgency = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 401, false, "Unauthorized");
         }
 
-        const { hostUserId } = req.body;
+        const { hostUserId, hostCode } = req.body;
         if (!hostUserId) {
             return sendResponse(res, 400, false, "Host ID number is required");
         }
@@ -143,6 +186,14 @@ export const inviteHostByAgency = async (req: AuthRequest, res: Response) => {
         const targetUser = await User.findOne(query);
         if (!targetUser) {
             return sendResponse(res, 404, false, `User with ID '${hostUserId}' not found`);
+        }
+
+        // If agency provided a Host Code (Method 2), verify it matches this user's unique Host Code
+        if (hostCode !== undefined && String(hostCode).trim() !== '') {
+            const expectedCode = await ensureUserHostCode(targetUser._id as any);
+            if (String(hostCode).trim().toLowerCase() !== expectedCode.toLowerCase()) {
+                return sendResponse(res, 400, false, "Invalid Host Code for this User ID. Please check the user's Host Code on their Join Agency page.");
+            }
         }
 
         // CRUCIAL REQUIREMENT: "jab tab user host nhi ban jata hai host banne k bad show ho already host"
@@ -586,5 +637,438 @@ export const removeHostFromAgencyAdmin = async (req: AuthRequest, res: Response)
         return sendResponse(res, 200, true, "Host removed from agency successfully");
     } catch (error: any) {
         return sendResponse(res, 500, false, error.message);
+    }
+};
+
+/**
+ * 10. Join Agency Info: Returns current user's User ID, unique permanent Host Code,
+ * current Agency affiliation (if any), and pending invitations / join requests.
+ * GET /api/agency/join-info
+ */
+export const getJoinAgencyInfo = async (req: AuthRequest, res: Response) => {
+    try {
+        const authUser = req.user;
+        if (!authUser) {
+            return sendResponse(res, 401, false, "Unauthorized");
+        }
+
+        const userDoc: any = await User.findById(authUser._id)
+            .select('userId name userName image meethiId customDisplayId uniqueId yaroId hostCode isHost hostStatus agencyId')
+            .lean();
+        if (!userDoc) {
+            return sendResponse(res, 404, false, "User not found");
+        }
+
+        const hostCode = await ensureUserHostCode(userDoc._id);
+
+        let currentAgency: any = null;
+        if (userDoc.agencyId) {
+            const agency: any = await Agency.findOne({ _id: userDoc.agencyId, isDeleted: { $ne: true } })
+                .populate('ownerId', 'userId name image')
+                .lean();
+            if (agency) {
+                const ownerObj: any = agency.ownerId && typeof agency.ownerId === 'object' ? agency.ownerId : null;
+                currentAgency = {
+                    id: String(agency._id),
+                    name: agency.name,
+                    code: agency.code,
+                    logo: agency.logo || ownerObj?.image || '',
+                    ownerUserId: ownerObj?.userId || null,
+                    ownerName: ownerObj?.name || '',
+                    commissionRate: agency.commissionRate || 15,
+                    status: agency.status || 'active',
+                };
+            }
+        }
+
+        const pendingInvitations = await HostInvitation.find({
+            hostObjectId: userDoc._id,
+            status: { $in: ['INVITED', 'PENDING_AGENCY_APPROVAL'] },
+        })
+            .sort({ createdAt: -1 })
+            .lean();
+
+        return sendResponse(res, 200, true, "Join agency info retrieved", {
+            userId: userDoc.userId,
+            displayId: userDoc.customDisplayId || userDoc.uniqueId || userDoc.meethiId || String(userDoc.userId || ''),
+            name: userDoc.name || '',
+            hostCode,
+            isHost: Boolean(userDoc.isHost || userDoc.hostStatus === 'approved'),
+            hostStatus: userDoc.hostStatus || '',
+            currentAgency,
+            pendingInvitations: pendingInvitations.map((inv: any) => ({
+                id: String(inv._id),
+                agencyId: String(inv.agencyId),
+                agencyName: inv.agencyName,
+                agencyCode: inv.agencyCode,
+                agencyLogo: inv.agencyLogo || '',
+                status: inv.status,
+                createdAt: inv.createdAt,
+            })),
+        });
+    } catch (error: any) {
+        console.error("Error in getJoinAgencyInfo:", error);
+        return sendResponse(res, 500, false, error.message || "Failed to load Join Agency info");
+    }
+};
+
+/**
+ * 11. Search Agency by Agency's Owner User ID or Agency Code (Method 1)
+ * GET /api/agency/search?query=...
+ */
+export const searchAgencyByUserId = async (req: AuthRequest, res: Response) => {
+    try {
+        const authUser = req.user;
+        if (!authUser) {
+            return sendResponse(res, 401, false, "Unauthorized");
+        }
+
+        const rawQuery = String(req.query.query || req.query.agencyUserId || '').trim();
+        if (!rawQuery) {
+            return sendResponse(res, 400, false, "Please enter Agency's User ID");
+        }
+
+        let agency: any = null;
+        let ownerDoc: any = null;
+
+        // 1. Try matching by Agency Owner's User ID / Display ID / Meethi ID
+        const numericId = Number(rawQuery);
+        const ownerOrConditions: any[] = [
+            { meethiId: rawQuery },
+            { customDisplayId: rawQuery },
+            { uniqueId: rawQuery },
+            { yaroId: rawQuery },
+        ];
+        if (!Number.isNaN(numericId) && Number.isFinite(numericId) && numericId > 0) {
+            ownerOrConditions.unshift({ userId: numericId });
+        }
+        if (mongoose.Types.ObjectId.isValid(rawQuery)) {
+            ownerOrConditions.push({ _id: rawQuery });
+        }
+
+        ownerDoc = await User.findOne({ $or: ownerOrConditions, isDeleted: { $ne: true } })
+            .select('_id userId name image role isAgency isAgencyOwner hasAgency agencyId appFeatures')
+            .lean();
+
+        if (ownerDoc) {
+            agency = await Agency.findOne({ ownerId: ownerDoc._id, isDeleted: { $ne: true } }).lean();
+            if (!agency && ownerDoc.agencyId) {
+                agency = await Agency.findOne({ _id: ownerDoc.agencyId, isDeleted: { $ne: true } }).lean();
+            }
+            // Auto-provision Agency document if this owner has agency privilege enabled via Admin Panel
+            const hasAgencyAccess = Boolean(
+                ownerDoc.isAgency ||
+                ownerDoc.isAgencyOwner ||
+                ownerDoc.hasAgency ||
+                ownerDoc.role === 'agency' ||
+                ownerDoc.appFeatures?.agencyPortal ||
+                ownerDoc.appFeatures?.agencyDashboard
+            );
+            if (!agency && hasAgencyAccess) {
+                const code = `AGY-${ownerDoc.userId || Math.floor(10000 + Math.random() * 90000)}`;
+                const created = await Agency.create({
+                    name: `${ownerDoc.name || 'Official'}'s Agency`,
+                    code,
+                    ownerId: ownerDoc._id,
+                    logo: ownerDoc.image || '',
+                    commissionRate: 15,
+                    commissionTiers: DEFAULT_COMMISSION_TIERS,
+                    balance: 0,
+                    status: 'active',
+                });
+                agency = created.toObject();
+            }
+        }
+
+        // 2. Fallback: match by Agency code (case-insensitive) or Agency ObjectId
+        if (!agency) {
+            const escaped = rawQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const agencyOr: any[] = [{ code: { $regex: `^${escaped}$`, $options: 'i' } }];
+            if (mongoose.Types.ObjectId.isValid(rawQuery)) {
+                agencyOr.push({ _id: rawQuery });
+            }
+            agency = await Agency.findOne({ $or: agencyOr, isDeleted: { $ne: true } }).lean();
+            if (agency && !ownerDoc && agency.ownerId) {
+                ownerDoc = await User.findById(agency.ownerId).select('_id userId name image').lean();
+            }
+        }
+
+        if (!agency) {
+            return sendResponse(res, 404, false, `No agency found for User ID "${rawQuery}". Please verify the ID with your agency.`);
+        }
+
+        if (agency.status === 'blocked') {
+            return sendResponse(res, 403, false, "This agency is currently unavailable.");
+        }
+
+        const totalHosts = await User.countDocuments({
+            agencyId: agency._id,
+            isHost: true,
+            isDeleted: { $ne: true },
+        });
+
+        const existingInvite = await HostInvitation.findOne({
+            agencyId: agency._id,
+            hostObjectId: authUser._id,
+            status: { $in: ['INVITED', 'PENDING_AGENCY_APPROVAL'] },
+        }).lean();
+
+        return sendResponse(res, 200, true, "Agency found", {
+            agency: {
+                id: String(agency._id),
+                name: agency.name,
+                code: agency.code,
+                logo: agency.logo || ownerDoc?.image || '',
+                ownerUserId: ownerDoc?.userId || null,
+                ownerName: ownerDoc?.name || 'Agency Owner',
+                ownerAvatar: ownerDoc?.image || '',
+                totalHosts,
+                commissionRate: agency.commissionRate || 15,
+                status: agency.status || 'active',
+                existingRequestStatus: existingInvite?.status || null,
+                existingInvitationId: existingInvite ? String(existingInvite._id) : null,
+            },
+        });
+    } catch (error: any) {
+        console.error("Error in searchAgencyByUserId:", error);
+        return sendResponse(res, 500, false, error.message || "Failed to search agency");
+    }
+};
+
+/**
+ * 12. Method 1: User submits Join Request to a searched Agency
+ * POST /api/agency/join-request
+ */
+export const requestJoinAgency = async (req: AuthRequest, res: Response) => {
+    try {
+        const authUser = req.user;
+        if (!authUser) {
+            return sendResponse(res, 401, false, "Unauthorized");
+        }
+
+        const { agencyId } = req.body;
+        if (!agencyId || !mongoose.Types.ObjectId.isValid(String(agencyId))) {
+            return sendResponse(res, 400, false, "Valid agencyId is required");
+        }
+
+        const userDoc: any = await User.findById(authUser._id);
+        if (!userDoc) {
+            return sendResponse(res, 404, false, "User not found");
+        }
+
+        if ((userDoc.isHost || userDoc.hostStatus === 'approved') && userDoc.agencyId) {
+            return sendResponse(res, 400, false, "You have already joined an agency.", undefined, undefined, "ALREADY_IN_AGENCY");
+        }
+
+        const agency: any = await Agency.findOne({ _id: agencyId, isDeleted: { $ne: true } });
+        if (!agency) {
+            return sendResponse(res, 404, false, "Agency not found");
+        }
+        if (agency.status === 'blocked') {
+            return sendResponse(res, 403, false, "This agency is currently blocked from accepting new hosts");
+        }
+        if (String(agency.ownerId) === String(userDoc._id)) {
+            return sendResponse(res, 400, false, "You cannot apply to join your own agency");
+        }
+
+        const hostCode = await ensureUserHostCode(userDoc._id);
+
+        // If the agency already sent an INVITED invitation to this user, auto-approve right away!
+        const existingInvite = await HostInvitation.findOne({
+            agencyId: agency._id,
+            hostObjectId: userDoc._id,
+            status: { $in: ['INVITED', 'PENDING_AGENCY_APPROVAL'] },
+        });
+
+        if (existingInvite) {
+            if (existingInvite.status === 'PENDING_AGENCY_APPROVAL') {
+                return sendResponse(res, 400, false, "Your join request is already pending approval from this agency.");
+            }
+            // Existing agency invitation -> approve immediately
+            userDoc.isHost = true;
+            userDoc.hostStatus = 'approved';
+            userDoc.isApprovedHost = true;
+            userDoc.isHostApproved = true;
+            userDoc.hostingApproved = true;
+            userDoc.agencyId = agency._id as any;
+            if (userDoc.role === UserRole.USER) {
+                userDoc.role = UserRole.HOST;
+            }
+            await userDoc.save();
+
+            existingInvite.status = 'APPROVED';
+            existingInvite.approvedAt = new Date();
+            existingInvite.fullName = existingInvite.fullName || userDoc.name || String(userDoc.userId);
+            await existingInvite.save();
+
+            return sendResponse(res, 200, true, `Joined "${agency.name}" successfully!`, {
+                joinedImmediately: true,
+                invitation: existingInvite,
+            });
+        }
+
+        const invitation = await HostInvitation.create({
+            agencyId: agency._id,
+            agencyCode: agency.code,
+            agencyName: agency.name,
+            agencyLogo: agency.logo || '',
+            hostUserId: userDoc.userId,
+            hostObjectId: userDoc._id,
+            fullName: userDoc.name || String(userDoc.userId),
+            whatsappNumber: userDoc.phoneNumber || '',
+            status: 'PENDING_AGENCY_APPROVAL',
+            invitedBy: agency.ownerId,
+            appliedAt: new Date(),
+        });
+
+        // Notify agency owner so they can approve in Agency Center -> Pending
+        if (agency.ownerId) {
+            await createNotification(
+                String(agency.ownerId),
+                "📩 New Agency Join Request",
+                `${userDoc.name || 'A user'} (ID: ${userDoc.userId}, Host Code: ${hostCode}) requested to join "${agency.name}". Open Agency Center → Pending to approve.`,
+                'system',
+                {
+                    invitationId: invitation._id,
+                    agencyId: agency._id,
+                    hostUserId: userDoc.userId,
+                    hostCode,
+                    action: 'AGENCY_CENTER',
+                }
+            ).catch(() => {});
+        }
+
+        return sendResponse(res, 201, true, `Join request sent to "${agency.name}"! Waiting for agency approval.`, {
+            joinedImmediately: false,
+            invitation: {
+                id: String(invitation._id),
+                agencyId: String(agency._id),
+                agencyName: agency.name,
+                agencyCode: agency.code,
+                status: invitation.status,
+            },
+        });
+    } catch (error: any) {
+        console.error("Error in requestJoinAgency:", error);
+        return sendResponse(res, 500, false, error.message || "Failed to send join request");
+    }
+};
+
+/**
+ * 13. Method 2: User Accepts an Agency Invitation directly from Join Agency screen
+ * POST /api/agency/invitations/:id/accept
+ */
+export const acceptAgencyInvitation = async (req: AuthRequest, res: Response) => {
+    try {
+        const authUser = req.user;
+        if (!authUser) {
+            return sendResponse(res, 401, false, "Unauthorized");
+        }
+
+        const { id } = req.params;
+        const invitation = await HostInvitation.findById(id);
+        if (!invitation) {
+            return sendResponse(res, 404, false, "Invitation not found");
+        }
+        if (String(invitation.hostObjectId) !== String(authUser._id)) {
+            return sendResponse(res, 403, false, "Unauthorized to accept this invitation");
+        }
+        if (invitation.status !== 'INVITED') {
+            return sendResponse(res, 400, false, `This invitation is already ${invitation.status}`);
+        }
+
+        const agency: any = await Agency.findOne({ _id: invitation.agencyId, isDeleted: { $ne: true } });
+        if (!agency || agency.status === 'blocked') {
+            return sendResponse(res, 404, false, "This agency is no longer available");
+        }
+
+        const hostUser: any = await User.findById(authUser._id);
+        if (!hostUser) {
+            return sendResponse(res, 404, false, "User account not found");
+        }
+
+        hostUser.isHost = true;
+        hostUser.hostStatus = 'approved';
+        hostUser.isApprovedHost = true;
+        hostUser.isHostApproved = true;
+        hostUser.hostingApproved = true;
+        hostUser.agencyId = agency._id as any;
+        if (hostUser.role === UserRole.USER) {
+            hostUser.role = UserRole.HOST;
+        }
+        await hostUser.save();
+
+        invitation.status = 'APPROVED';
+        invitation.approvedAt = new Date();
+        invitation.fullName = invitation.fullName || hostUser.name || String(hostUser.userId);
+        await invitation.save();
+
+        // Reject any other pending invitations for this user
+        await HostInvitation.updateMany(
+            {
+                hostObjectId: hostUser._id,
+                _id: { $ne: invitation._id },
+                status: { $in: ['INVITED', 'PENDING_AGENCY_APPROVAL'] },
+            },
+            { $set: { status: 'REJECTED', rejectReason: 'Joined another agency' } }
+        );
+
+        if (agency.ownerId) {
+            await createNotification(
+                String(agency.ownerId),
+                "🎉 Host Accepted Invitation",
+                `${hostUser.name || 'User'} (ID: ${hostUser.userId}) accepted your invitation and joined "${agency.name}"!`,
+                'system',
+                { agencyId: agency._id, hostUserId: hostUser.userId }
+            ).catch(() => {});
+        }
+
+        return sendResponse(res, 200, true, `You have joined "${agency.name}"!`, {
+            agency: {
+                id: String(agency._id),
+                name: agency.name,
+                code: agency.code,
+                logo: agency.logo || '',
+            },
+        });
+    } catch (error: any) {
+        console.error("Error in acceptAgencyInvitation:", error);
+        return sendResponse(res, 500, false, error.message || "Failed to accept invitation");
+    }
+};
+
+/**
+ * 14. User Declines an Invitation or Cancels their Pending Join Request
+ * POST /api/agency/invitations/:id/decline
+ */
+export const declineAgencyInvitation = async (req: AuthRequest, res: Response) => {
+    try {
+        const authUser = req.user;
+        if (!authUser) {
+            return sendResponse(res, 401, false, "Unauthorized");
+        }
+
+        const { id } = req.params;
+        const invitation = await HostInvitation.findById(id);
+        if (!invitation) {
+            return sendResponse(res, 404, false, "Invitation not found");
+        }
+        if (String(invitation.hostObjectId) !== String(authUser._id)) {
+            return sendResponse(res, 403, false, "Unauthorized");
+        }
+        if (!['INVITED', 'PENDING_AGENCY_APPROVAL'].includes(invitation.status)) {
+            return sendResponse(res, 400, false, "This request can no longer be declined");
+        }
+
+        const wasInvited = invitation.status === 'INVITED';
+        invitation.status = 'REJECTED';
+        invitation.rejectedAt = new Date();
+        invitation.rejectReason = wasInvited ? 'Declined by user' : 'Cancelled by user';
+        await invitation.save();
+
+        return sendResponse(res, 200, true, "Request cancelled", { invitation });
+    } catch (error: any) {
+        console.error("Error in declineAgencyInvitation:", error);
+        return sendResponse(res, 500, false, error.message || "Failed to decline invitation");
     }
 };
