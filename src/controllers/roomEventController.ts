@@ -288,8 +288,14 @@ export const getRoomEvents = async (req: AuthRequest, res: Response) => {
             .limit(20)
             .lean();
 
+        const visibleEvents = events.filter((ev: any) => {
+            if (ev.status !== 'in_review') return true;
+            if (!currentUserId) return false;
+            return String(ev.createdBy?._id || ev.createdBy) === String(currentUserId);
+        });
+
         const nowMs = Date.now();
-        const formatted = events.map((ev: any) => {
+        const formatted = visibleEvents.map((ev: any) => {
             const startMs = ev.startAt ? new Date(ev.startAt).getTime() : 0;
             const endMs = ev.endAt ? new Date(ev.endAt).getTime() : 0;
             let effectiveStatus = ev.status;
@@ -557,30 +563,13 @@ export const getUserSubscribedEvents = async (req: AuthRequest, res: Response) =
 
 /**
  * Global Upcoming Events for inbox / banner
+ * Note: User-created RoomEvents belong ONLY in that room's Fan Club Event sheet,
+ * not broadcast globally across other rooms or global lists.
  * GET /api/room-events/all
  */
 export const getAllUpcomingEvents = async (req: AuthRequest, res: Response) => {
     try {
-        const currentUserId = req.user?._id;
-        const events = await RoomEvent.find({
-            status: { $in: ['in_review', 'upcoming', 'live'] },
-        })
-            .populate('roomId', 'title channelName coverImage')
-            .populate('createdBy', 'userId name userName image gender age')
-            .populate('subscribers', 'userId name userName image gender age')
-            .sort({ startAt: 1 })
-            .limit(30)
-            .lean();
-
-        const formatted = events.map((ev: any) => ({
-            ...ev,
-            subscribersCount: ev.subscribers?.length || 0,
-            isSubscribed: currentUserId
-                ? ev.subscribers?.some((sub: any) => String(sub?._id || sub) === String(currentUserId))
-                : false,
-        }));
-
-        return sendResponse(res, 200, true, "Events retrieved", { events: formatted });
+        return sendResponse(res, 200, true, "Events retrieved", { events: [] });
     } catch (error: any) {
         console.error("Error fetching all events:", error);
         return sendResponse(res, 500, false, error.message || "Failed to fetch events");

@@ -272,7 +272,9 @@ export const kickUserFromRoom = async (req: Request, res: Response, next: NextFu
 };
 
 const canManageActivityEvents = (req: Request) =>
-    ['owner', 'operator', 'superAdmin', 'admin'].includes(String((req as any).user?.role));
+    ['owner', 'operator', 'superadmin', 'super_admin', 'admin', 'country_manager', 'state_manager'].includes(
+        String((req as any).user?.role || '').toLowerCase()
+    );
 
 const activityAudienceFilter = (audience: ActivityEventAudience) => {
     const base: any = { isDeleted: false, isBlocked: { $ne: true }, role: { $in: ['user', 'host'] } };
