@@ -67,20 +67,48 @@ export const recordRoomEventGiftSending = async (
     }
 };
 
-const findRoomFlexible = async (rawRoomId: string) => {
+const findRoomFlexible = async (rawRoomId: string, fallbackOwnerId?: any) => {
     const clean = String(rawRoomId || '').trim();
-    if (!clean) return null;
-    if (mongoose.Types.ObjectId.isValid(clean)) {
-        const byId = await Room.findById(clean);
-        if (byId) return byId;
+    const stripped = clean.replace(/^room_/, '');
+
+    if (clean) {
+        if (mongoose.Types.ObjectId.isValid(clean)) {
+            const byId = await Room.findById(clean);
+            if (byId) return byId;
+        }
+
+        const candidates = Array.from(new Set([clean, stripped, `room_${stripped}`].filter(Boolean)));
+        const byField = await Room.findOne({
+            $or: [
+                { channelName: { $in: candidates } },
+                { uniqueId: { $in: candidates } },
+                { customDisplayId: { $in: candidates } },
+                { legacyId: { $in: candidates } },
+            ],
+        });
+        if (byField) return byField;
+
+        // Also match if client passed owner's numeric userId / meethiId
+        const ownerOr: any[] = [{ meethiId: stripped }];
+        if (/^\d+$/.test(stripped)) {
+            ownerOr.push({ userId: Number(stripped) });
+            ownerOr.push({ userId: stripped });
+        }
+        const ownerUser = await User.findOne({ $or: ownerOr }).select('_id').lean();
+        if (ownerUser) {
+            const byOwner = await Room.findOne({ ownerId: ownerUser._id, isArchived: { $ne: true } })
+                .sort({ updatedAt: -1 });
+            if (byOwner) return byOwner;
+        }
     }
-    const byChannel = await Room.findOne({
-        $or: [
-            { channelName: clean },
-            { channelName: `room_${clean}` },
-        ],
-    });
-    return byChannel;
+
+    if (fallbackOwnerId && mongoose.Types.ObjectId.isValid(String(fallbackOwnerId))) {
+        const ownRoom = await Room.findOne({ ownerId: fallbackOwnerId, isArchived: { $ne: true } })
+            .sort({ updatedAt: -1 });
+        if (ownRoom) return ownRoom;
+    }
+
+    return null;
 };
 
 /**
@@ -122,28 +150,52 @@ export const createRoomEvent = async (req: AuthRequest, res: Response) => {
         }
 
         const { roomId, title, description, tag, imageUrl, startAt, endAt } = req.body;
-        if (!roomId || !title || !startAt) {
-            return sendResponse(res, 400, false, "Room ID, title, and start time are required");
+        if (!title || !startAt) {
+            return sendResponse(res, 400, false, "Title and start time are required");
         }
 
-        const room = await findRoomFlexible(String(roomId));
+        const actorObjectId = user._id || (user as any).id;
+        const room = await findRoomFlexible(String(roomId || ''), actorObjectId);
         if (!room) {
             return sendResponse(res, 404, false, "Room not found");
         }
 
-        const isOwner = String(room.ownerId) === String(user._id);
+        const userIds = [
+            String(user._id || ''),
+            String((user as any).id || ''),
+            String((user as any).userId || ''),
+        ].filter(Boolean);
+
+        const isOwner = userIds.includes(String(room.ownerId));
         const isListedRoomAdmin = Array.isArray((room as any).admins)
-            && (room as any).admins.some((a: any) => String(a) === String(user._id));
-        const isAdmin = ['owner', 'operator', 'superAdmin', 'admin'].includes(user.role);
-        const isRoomAdmin = isOwner || isListedRoomAdmin || isAdmin || (user.isGlobalRoomManager === true);
+            && (room as any).admins.some((a: any) => userIds.includes(String(a?._id || a?.userId || a)));
+        const isSystemAdmin = ['owner', 'operator', 'superadmin', 'super_admin', 'admin'].includes(
+            String(user.role || '').toLowerCase()
+        );
+
+        // Also check dynamic room admins stored in Redis VoiceRoom state
+        let isRedisRoomAdmin = false;
+        if (!isOwner && !isListedRoomAdmin && !isSystemAdmin && !user.isGlobalRoomManager) {
+            try {
+                const { getVoiceRoomState } = await import('../sockets/voiceRoomSocket');
+                const canonicalRoomKey = String(room.channelName || room._id).replace(/^room_/, '');
+                const state = await getVoiceRoomState(canonicalRoomKey);
+                if (state && Array.isArray(state.admins)) {
+                    const stateAdmins = state.admins.map(String);
+                    isRedisRoomAdmin = userIds.some((uid) => stateAdmins.includes(uid));
+                }
+            } catch (_) {}
+        }
+
+        const isRoomAdmin = isOwner || isListedRoomAdmin || isRedisRoomAdmin || isSystemAdmin || (user.isGlobalRoomManager === true);
 
         if (!isRoomAdmin) {
-            return sendResponse(res, 403, false, "Only room owner or admin can create events");
+            return sendResponse(res, 403, false, "Only room owner or room admin can create events");
         }
 
         // Atomic 50 Coins deduction (spending wallet is User.diamonds)
         const updatedUser = await User.findOneAndUpdate(
-            { _id: user._id, diamonds: { $gte: EVENT_CREATE_COIN_FEE } },
+            { _id: actorObjectId, diamonds: { $gte: EVENT_CREATE_COIN_FEE } },
             { $inc: { diamonds: -EVENT_CREATE_COIN_FEE } },
             { new: true }
         ).select('diamonds coins name userName image gender age');
