@@ -3,12 +3,58 @@ import mongoose from 'mongoose';
 import { AuthRequest } from '../middlewares/authorize.middleware';
 import { RoomEvent } from '../models/roomEvent.model';
 import { Room } from '../models/room.model';
+import { User } from '../models/user.model';
 import { createNotification } from './notificationController';
 import sendResponse from '../utils/reponse';
 import { getIO } from '../sockets';
 
+const EVENT_CREATE_DIAMOND_FEE = 15;
+
+const findRoomFlexible = async (rawRoomId: string) => {
+    const clean = String(rawRoomId || '').trim();
+    if (!clean) return null;
+    if (mongoose.Types.ObjectId.isValid(clean)) {
+        const byId = await Room.findById(clean);
+        if (byId) return byId;
+    }
+    const byChannel = await Room.findOne({
+        $or: [
+            { channelName: clean },
+            { channelName: `room_${clean}` },
+        ],
+    });
+    return byChannel;
+};
+
 /**
- * Create a new Room Event (Owner or Room Admin only)
+ * Get rooms managed/owned by the current user for Step 2 "Select room"
+ * GET /api/room-events/my-rooms
+ */
+export const getMyManagedRooms = async (req: AuthRequest, res: Response) => {
+    try {
+        const user = req.user;
+        if (!user) return sendResponse(res, 401, false, "Unauthorized");
+
+        const rooms = await Room.find({
+            $or: [
+                { ownerId: user._id },
+                { admins: user._id },
+            ],
+        })
+            .select('_id title channelName coverImage ownerId')
+            .sort({ updatedAt: -1 })
+            .limit(20)
+            .lean();
+
+        return sendResponse(res, 200, true, "Managed rooms retrieved", { rooms });
+    } catch (error: any) {
+        console.error("Error fetching managed rooms:", error);
+        return sendResponse(res, 500, false, error.message || "Failed to fetch managed rooms");
+    }
+};
+
+/**
+ * Create a new Room Event (Owner or Room Admin only — 15 Diamonds fee)
  * POST /api/room-events
  */
 export const createRoomEvent = async (req: AuthRequest, res: Response) => {
@@ -18,58 +64,87 @@ export const createRoomEvent = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 401, false, "Unauthorized");
         }
 
-        const { roomId, title, description, imageUrl, startAt, endAt } = req.body;
+        const { roomId, title, description, tag, imageUrl, startAt, endAt } = req.body;
         if (!roomId || !title || !startAt) {
             return sendResponse(res, 400, false, "Room ID, title, and start time are required");
         }
 
-        // Verify room and permission
-        const room = await Room.findById(roomId);
+        const room = await findRoomFlexible(String(roomId));
         if (!room) {
             return sendResponse(res, 404, false, "Room not found");
         }
 
         const isOwner = String(room.ownerId) === String(user._id);
+        const isListedRoomAdmin = Array.isArray((room as any).admins)
+            && (room as any).admins.some((a: any) => String(a) === String(user._id));
         const isAdmin = ['owner', 'operator', 'superAdmin', 'admin'].includes(user.role);
-        // Also check if user is room admin/manager
-        const isRoomAdmin = isOwner || isAdmin || (user.isGlobalRoomManager === true);
+        const isRoomAdmin = isOwner || isListedRoomAdmin || isAdmin || (user.isGlobalRoomManager === true);
 
         if (!isRoomAdmin) {
             return sendResponse(res, 403, false, "Only room owner or admin can create events");
         }
 
-        const event = await RoomEvent.create({
+        // Atomic 15 Diamonds deduction (spending wallet is User.diamonds)
+        const updatedUser = await User.findOneAndUpdate(
+            { _id: user._id, diamonds: { $gte: EVENT_CREATE_DIAMOND_FEE } },
+            { $inc: { diamonds: -EVENT_CREATE_DIAMOND_FEE } },
+            { new: true }
+        ).select('diamonds coins name userName image gender age');
+
+        if (!updatedUser) {
+            return sendResponse(
+                res,
+                400,
+                false,
+                `Insufficient balance. Creating an event requires ${EVENT_CREATE_DIAMOND_FEE} Diamonds.`
+            );
+        }
+
+        const parsedStart = new Date(startAt);
+        const parsedEnd = endAt
+            ? new Date(endAt)
+            : new Date(parsedStart.getTime() + 2 * 3600000);
+
+        const created = await RoomEvent.create({
             roomId: room._id,
             channelName: room.channelName || '',
-            title: title.trim(),
-            description: (description || '').trim(),
+            title: String(title).trim(),
+            description: String(description || '').trim(),
+            tag: String(tag || '').trim(),
             imageUrl: imageUrl || room.coverImage || '',
-            startAt: new Date(startAt),
-            endAt: endAt ? new Date(endAt) : new Date(new Date(startAt).getTime() + 2 * 3600000), // Default 2 hours
+            diamondFee: EVENT_CREATE_DIAMOND_FEE,
+            startAt: parsedStart,
+            endAt: parsedEnd,
             createdBy: user._id,
             subscribers: [user._id],
-            status: 'upcoming'
+            status: 'in_review',
         });
+
+        const populated = await RoomEvent.findById(created._id)
+            .populate('roomId', 'title channelName coverImage')
+            .populate('createdBy', 'userId name userName image gender age')
+            .populate('subscribers', 'userId name userName image gender age')
+            .lean();
+
+        const formattedEvent = {
+            ...populated,
+            subscribersCount: populated?.subscribers?.length || 1,
+            isSubscribed: true,
+        };
 
         // Broadcast to the voice room via socket
         try {
             getIO().to(room.channelName).emit('room:event_created', {
-                event: {
-                    _id: event._id,
-                    title: event.title,
-                    description: event.description,
-                    imageUrl: event.imageUrl,
-                    startAt: event.startAt,
-                    endAt: event.endAt,
-                    subscribersCount: event.subscribers.length,
-                    status: event.status
-                }
+                event: formattedEvent,
             });
         } catch (e) {
             console.warn("Socket broadcast error for room event", e);
         }
 
-        return sendResponse(res, 201, true, "Event created successfully", { event });
+        return sendResponse(res, 201, true, "Event created and submitted for review!", {
+            event: formattedEvent,
+            remainingDiamonds: updatedUser.diamonds,
+        });
     } catch (error: any) {
         console.error("Error creating room event:", error);
         return sendResponse(res, 500, false, error.message || "Failed to create room event");
@@ -85,19 +160,28 @@ export const getRoomEvents = async (req: AuthRequest, res: Response) => {
         const { roomId } = req.params;
         const currentUserId = req.user?._id;
 
-        const events = await RoomEvent.find({
-            roomId,
-            status: { $in: ['upcoming', 'live'] }
-        })
-        .populate('createdBy', 'userId name userName image')
-        .sort({ startAt: 1 })
-        .limit(20)
-        .lean();
+        const room = await findRoomFlexible(String(roomId));
+        if (!room) {
+            return sendResponse(res, 200, true, "Room events retrieved", { events: [] });
+        }
 
-        const formatted = events.map(ev => ({
+        const events = await RoomEvent.find({
+            roomId: room._id,
+            status: { $in: ['in_review', 'upcoming', 'live'] },
+        })
+            .populate('roomId', 'title channelName coverImage')
+            .populate('createdBy', 'userId name userName image gender age')
+            .populate('subscribers', 'userId name userName image gender age')
+            .sort({ createdAt: -1 })
+            .limit(20)
+            .lean();
+
+        const formatted = events.map((ev: any) => ({
             ...ev,
             subscribersCount: ev.subscribers?.length || 0,
-            isSubscribed: currentUserId ? ev.subscribers?.some(id => String(id) === String(currentUserId)) : false
+            isSubscribed: currentUserId
+                ? ev.subscribers?.some((sub: any) => String(sub?._id || sub) === String(currentUserId))
+                : false,
         }));
 
         return sendResponse(res, 200, true, "Room events retrieved", { events: formatted });
@@ -125,19 +209,16 @@ export const toggleSubscribeEvent = async (req: AuthRequest, res: Response) => {
         }
 
         const userObjId = new mongoose.Types.ObjectId(user._id);
-        const index = event.subscribers.findIndex(id => String(id) === String(user._id));
+        const index = event.subscribers.findIndex((id) => String(id) === String(user._id));
         let isSubscribed = false;
 
         if (index > -1) {
-            // Unsubscribe
             event.subscribers.splice(index, 1);
             isSubscribed = false;
         } else {
-            // Subscribe
             event.subscribers.push(userObjId);
             isSubscribed = true;
 
-            // Send instant confirmation notification
             await createNotification(
                 String(user._id),
                 `Subscribed: ${event.title}`,
@@ -149,9 +230,14 @@ export const toggleSubscribeEvent = async (req: AuthRequest, res: Response) => {
 
         await event.save();
 
+        const populated = await RoomEvent.findById(event._id)
+            .populate('subscribers', 'userId name userName image gender age')
+            .lean();
+
         return sendResponse(res, 200, true, isSubscribed ? "Subscribed to event" : "Unsubscribed from event", {
             isSubscribed,
-            subscribersCount: event.subscribers.length
+            subscribersCount: event.subscribers.length,
+            subscribers: populated?.subscribers || [],
         });
     } catch (error: any) {
         console.error("Error subscribing to event:", error);
@@ -172,12 +258,13 @@ export const getUserSubscribedEvents = async (req: AuthRequest, res: Response) =
 
         const events = await RoomEvent.find({
             subscribers: user._id,
-            status: { $in: ['upcoming', 'live'] }
+            status: { $in: ['in_review', 'upcoming', 'live'] },
         })
-        .populate('roomId', 'title channelName coverImage')
-        .populate('createdBy', 'userId name userName image')
-        .sort({ startAt: 1 })
-        .lean();
+            .populate('roomId', 'title channelName coverImage')
+            .populate('createdBy', 'userId name userName image gender age')
+            .populate('subscribers', 'userId name userName image gender age')
+            .sort({ startAt: 1 })
+            .lean();
 
         return sendResponse(res, 200, true, "Subscribed events retrieved", { events });
     } catch (error: any) {
@@ -194,18 +281,21 @@ export const getAllUpcomingEvents = async (req: AuthRequest, res: Response) => {
     try {
         const currentUserId = req.user?._id;
         const events = await RoomEvent.find({
-            status: { $in: ['upcoming', 'live'] }
+            status: { $in: ['in_review', 'upcoming', 'live'] },
         })
-        .populate('roomId', 'title channelName coverImage')
-        .populate('createdBy', 'userId name userName image')
-        .sort({ startAt: 1 })
-        .limit(30)
-        .lean();
+            .populate('roomId', 'title channelName coverImage')
+            .populate('createdBy', 'userId name userName image gender age')
+            .populate('subscribers', 'userId name userName image gender age')
+            .sort({ startAt: 1 })
+            .limit(30)
+            .lean();
 
-        const formatted = events.map(ev => ({
+        const formatted = events.map((ev: any) => ({
             ...ev,
             subscribersCount: ev.subscribers?.length || 0,
-            isSubscribed: currentUserId ? ev.subscribers?.some(id => String(id) === String(currentUserId)) : false
+            isSubscribed: currentUserId
+                ? ev.subscribers?.some((sub: any) => String(sub?._id || sub) === String(currentUserId))
+                : false,
         }));
 
         return sendResponse(res, 200, true, "Events retrieved", { events: formatted });

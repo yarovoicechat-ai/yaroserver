@@ -5,13 +5,15 @@ import {
     getRoomEvents,
     toggleSubscribeEvent,
     getUserSubscribedEvents,
-    getAllUpcomingEvents
+    getAllUpcomingEvents,
+    getMyManagedRooms,
 } from '../controllers/roomEventController';
 
 const router = Router();
 
 // Public/authenticated view of events
 router.get('/all', verifyToken, getAllUpcomingEvents);
+router.get('/my-rooms', verifyToken, getMyManagedRooms);
 router.get('/room/:roomId', verifyToken, getRoomEvents);
 router.get('/subscribed', verifyToken, getUserSubscribedEvents);
 
