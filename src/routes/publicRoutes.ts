@@ -3,6 +3,7 @@ import { getCachedSettings } from '../controllers/settingsController';
 import sendResponse from '../utils/reponse';
 import { Logger } from '../utils/logger';
 import { Banner } from '../models/banner.model';
+import { ActivityEvent } from '../models/activityEvent.model';
 import { createUserFromPublicForm } from '../controllers/formsController';
 import { User } from '../models/user.model';
 import { IdentityEntitlement } from '../models/identityEntitlement.model';
@@ -99,6 +100,39 @@ router.get('/banners', async (req: Request, res: Response) => {
     } catch (error) {
         await Logger('getPublicBanners', error);
         return sendResponse(res, 500, false, 'Error fetching banners');
+    }
+});
+
+router.get('/events', async (req: Request, res: Response) => {
+    try {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const now = new Date();
+        const startOfToday = new Date(now);
+        startOfToday.setHours(0, 0, 0, 0);
+
+        const rawEvents = await ActivityEvent.find({
+            status: 'published',
+            isActive: { $ne: false },
+            $or: [
+                { endAt: { $exists: false } },
+                { endAt: null },
+                { endAt: { $gte: startOfToday } },
+            ],
+        })
+            .select('_id title description audience rewardCoins imageUrl actionUrl priority isActive startAt endAt status publishedAt createdAt')
+            .sort({ priority: -1, createdAt: -1 })
+            .limit(20)
+            .lean();
+
+        const events = rawEvents.map((ev: any) => ({
+            ...ev,
+            image: ev.imageUrl || '',
+        }));
+
+        return sendResponse(res, 200, true, 'Active events fetched successfully', events);
+    } catch (error) {
+        await Logger('getPublicEvents', error);
+        return sendResponse(res, 500, false, 'Error fetching events');
     }
 });
 

@@ -10,6 +10,8 @@ export interface IActivityEvent extends Document {
   rewardCoins: number;
   imageUrl?: string;
   actionUrl?: string;
+  priority: number;
+  isActive: boolean;
   startAt: Date;
   endAt?: Date;
   status: ActivityEventStatus;
@@ -24,7 +26,7 @@ export interface IActivityEvent extends Document {
 const activityEventSchema = new Schema<IActivityEvent>(
   {
     title: { type: String, required: true, trim: true, maxlength: 120 },
-    description: { type: String, required: true, trim: true, maxlength: 2000 },
+    description: { type: String, default: "", trim: true, maxlength: 2000 },
     audience: {
       type: String,
       enum: ["all", "users", "hosts", "verified"],
@@ -33,6 +35,8 @@ const activityEventSchema = new Schema<IActivityEvent>(
     rewardCoins: { type: Number, default: 0, min: 0 },
     imageUrl: { type: String, trim: true },
     actionUrl: { type: String, trim: true },
+    priority: { type: Number, default: 0 },
+    isActive: { type: Boolean, default: true },
     startAt: { type: Date, required: true },
     endAt: { type: Date },
     status: {
@@ -48,6 +52,7 @@ const activityEventSchema = new Schema<IActivityEvent>(
   { timestamps: true }
 );
 
+activityEventSchema.index({ status: 1, isActive: 1, priority: -1, createdAt: -1 });
 activityEventSchema.index({ status: 1, startAt: -1 });
 activityEventSchema.index({ createdAt: -1 });
 

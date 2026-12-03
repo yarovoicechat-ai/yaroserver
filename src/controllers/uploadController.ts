@@ -59,6 +59,10 @@ export const getUploadSignature = async (req: AuthRequest, res: Response) => {
             case 'banners':
                 folderName = 'banners';
                 break;
+            case 'event':
+            case 'events':
+                folderName = 'events';
+                break;
             case 'raw':
             case 'audio':
             case 'voice':

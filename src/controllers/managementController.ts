@@ -334,7 +334,7 @@ export const getActivityEvents = async (req: Request, res: Response, next: NextF
         if (!canManageActivityEvents(req)) return sendResponse(res, 403, false, 'Admin access required');
         const events = await ActivityEvent.find()
             .populate('createdBy', 'name userId role')
-            .sort({ createdAt: -1 })
+            .sort({ priority: -1, createdAt: -1 })
             .lean();
         return sendResponse(res, 200, true, 'Activity events fetched successfully', events);
     } catch (error: any) {
@@ -346,27 +346,32 @@ export const createActivityEvent = async (req: Request, res: Response, next: Nex
     try {
         if (!canManageActivityEvents(req)) return sendResponse(res, 403, false, 'Admin access required');
         const {
-            title, description, audience = 'all', rewardCoins = 0,
+            title, description = '', audience = 'all', rewardCoins = 0,
             imageUrl = '', actionUrl = '', startAt, endAt, publishNow = false,
+            priority = 0, isActive = true,
         } = req.body;
-        if (!title?.trim() || !description?.trim() || !startAt) {
-            return sendResponse(res, 400, false, 'Title, description and start date are required');
+        if (!title?.trim()) {
+            return sendResponse(res, 400, false, 'Event title is required');
         }
+        const resolvedDescription = String(description || '').trim() || title.trim();
+        const resolvedStartAt = startAt ? new Date(startAt) : new Date();
         if (!['all', 'users', 'hosts', 'verified'].includes(audience)) {
             return sendResponse(res, 400, false, 'Invalid event audience');
         }
-        if (endAt && new Date(endAt) < new Date(startAt)) {
+        if (endAt && new Date(endAt) < resolvedStartAt) {
             return sendResponse(res, 400, false, 'End date must be after start date');
         }
 
         const event = await ActivityEvent.create({
             title: title.trim(),
-            description: description.trim(),
+            description: resolvedDescription,
             audience,
             rewardCoins: Math.max(0, Number(rewardCoins) || 0),
-            imageUrl: imageUrl.trim(),
-            actionUrl: actionUrl.trim(),
-            startAt: new Date(startAt),
+            imageUrl: String(imageUrl || '').trim(),
+            actionUrl: String(actionUrl || '').trim(),
+            priority: Number(priority) || 0,
+            isActive: isActive !== false,
+            startAt: resolvedStartAt,
             endAt: endAt ? new Date(endAt) : undefined,
             createdBy: (req as any).user.id,
         });
@@ -376,6 +381,55 @@ export const createActivityEvent = async (req: Request, res: Response, next: Nex
         return sendResponse(res, 201, true, publishNow ? `Event published to ${recipients} users` : 'Event saved as draft', event);
     } catch (error: any) {
         next(new AppError(error.message || 'Error creating activity event', 500));
+    }
+};
+
+export const updateActivityEvent = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+        if (!canManageActivityEvents(req)) return sendResponse(res, 403, false, 'Admin access required');
+        const event = await ActivityEvent.findById(req.params.id);
+        if (!event) return sendResponse(res, 404, false, 'Event not found');
+
+        const {
+            title, description, audience, rewardCoins,
+            imageUrl, actionUrl, startAt, endAt, priority, isActive, status,
+        } = req.body;
+
+        if (title !== undefined) event.title = String(title).trim() || event.title;
+        if (description !== undefined) event.description = String(description).trim();
+        if (audience !== undefined && ['all', 'users', 'hosts', 'verified'].includes(audience)) {
+            event.audience = audience;
+        }
+        if (rewardCoins !== undefined) event.rewardCoins = Math.max(0, Number(rewardCoins) || 0);
+        if (imageUrl !== undefined) event.imageUrl = String(imageUrl || '').trim();
+        if (actionUrl !== undefined) event.actionUrl = String(actionUrl || '').trim();
+        if (priority !== undefined) event.priority = Number(priority) || 0;
+        if (isActive !== undefined) event.isActive = Boolean(isActive);
+        if (startAt) event.startAt = new Date(startAt);
+        if (endAt !== undefined) event.endAt = endAt ? new Date(endAt) : undefined;
+        if (status && ['draft', 'published', 'closed'].includes(status)) {
+            event.status = status;
+            if (status === 'published' && !event.publishedAt) event.publishedAt = new Date();
+            if (status === 'closed') event.closedAt = new Date();
+        }
+
+        await event.save();
+        await logAudit(req, 'UPDATE_EVENT', String(event._id), event.title);
+        return sendResponse(res, 200, true, 'Event updated successfully', event);
+    } catch (error: any) {
+        next(new AppError(error.message || 'Error updating activity event', 500));
+    }
+};
+
+export const deleteActivityEvent = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+        if (!canManageActivityEvents(req)) return sendResponse(res, 403, false, 'Admin access required');
+        const event = await ActivityEvent.findByIdAndDelete(req.params.id);
+        if (!event) return sendResponse(res, 404, false, 'Event not found');
+        await logAudit(req, 'DELETE_EVENT', String(event._id), event.title);
+        return sendResponse(res, 200, true, 'Event deleted successfully', { _id: event._id });
+    } catch (error: any) {
+        next(new AppError(error.message || 'Error deleting activity event', 500));
     }
 };
 

@@ -372,9 +372,11 @@ router.post('/broadcast/send-assets', verifyToken, broadcastManagers, sendBulkAs
 router.get('/broadcast/history', verifyToken, broadcastManagers, getBulkBroadcastHistory as any);
 
 // ============ Event/Offer Broadcast Route ============
-import { broadcastEvent, getActivityEvents, createActivityEvent, publishActivityEvent, closeActivityEvent } from '../controllers/managementController';
+import { broadcastEvent, getActivityEvents, createActivityEvent, updateActivityEvent, deleteActivityEvent, publishActivityEvent, closeActivityEvent } from '../controllers/managementController';
 router.get('/events', verifyToken, getActivityEvents);
 router.post('/events', verifyToken, createActivityEvent);
+router.patch('/events/:id', verifyToken, updateActivityEvent);
+router.delete('/events/:id', verifyToken, deleteActivityEvent);
 router.post('/events/:id/publish', verifyToken, publishActivityEvent);
 router.patch('/events/:id/close', verifyToken, closeActivityEvent);
 router.post('/events/broadcast', verifyToken, broadcastEvent);
