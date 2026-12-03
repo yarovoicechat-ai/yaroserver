@@ -17,6 +17,7 @@ import { initializeDatabase } from "./utils/initializeDatabase";
 import { config } from "./configs/envConfig";
 import { checkPortAvailable } from "./utils/getAvailablePort";
 import { AuthRoutes, avatarRoute, chatRoutes, coinsPriceRoutes, beansPlanRoutes, frameRoute, hostRoutes, UserRoutes, adminRoutes, paymentRoutes, kycRoutes, withdrawalRoutes, giftRoutes, helpRoutes, UploadRoutes, notificationRoutes, upiRoutes, publicRoutes, emsRoutes, recruitmentRoutes, sellerRoutes, voiceClubRoutes, storeRoutes, familyRoutes, coupleRoutes, systemConfigRoutes, emojiRoutes } from "./routes";
+import coinSellerPortalRoutes from "./routes/coinSellerPortalRoutes";
 
 import { approveStockRequest, rejectStockRequest, getAllStockRequestsAdmin, updateSellerPricingConfig, verifySellerForAdmin, adminCreditSellerDiamonds } from "./controllers/sellerAdminController";
 import chatSocket from "./sockets";
@@ -254,6 +255,8 @@ app.use("/api/youtube", voiceClubRoutes);
 app.use("/api/v1/youtube", voiceClubRoutes);
 app.use("/api/seller", sellerRoutes);
 app.use("/api/v1/seller", sellerRoutes);
+app.use("/api/coin-seller", coinSellerPortalRoutes);
+app.use("/api/v1/coin-seller", coinSellerPortalRoutes);
 app.use("/api/room-events", roomEventRoutes);
 app.use("/api/v1/room-events", roomEventRoutes);
 app.use("/api/agency", agencyCenterRoutes);

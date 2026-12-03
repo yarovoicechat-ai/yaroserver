@@ -454,7 +454,14 @@ router.get('/sellers', verifyToken, async (req: any, res: any) => {
         const { search, page = 1, limit = 20 } = req.query;
         const filter: any = { $and: [
             HierarchyScopeService.buildUserScope({ id: String(req.user.id), role: req.user.role }),
-            { role: 'coinSeller', isDeleted: false },
+            {
+                $or: [
+                    { role: 'coinSeller' },
+                    { isCoinSeller: true },
+                    { 'appFeatures.coinSeller': true },
+                ],
+                isDeleted: false,
+            },
         ] };
         if (search) filter.$and.push({ $or: [
             { name: { $regex: search, $options: 'i' } },

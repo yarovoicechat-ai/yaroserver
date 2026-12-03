@@ -1,6 +1,13 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
-export type SellerTransactionType = 'STOCK_PURCHASE' | 'USER_RECHARGE' | 'ADMIN_ADJUSTMENT' | 'REFUND' | 'REVERSAL';
+export type SellerTransactionType =
+    | 'STOCK_PURCHASE'
+    | 'USER_RECHARGE'
+    | 'SELLER_TRANSFER'
+    | 'BEANS_EXCHANGE'
+    | 'ADMIN_ADJUSTMENT'
+    | 'REFUND'
+    | 'REVERSAL';
 export type SellerTransactionStatus = 'SUCCESS' | 'FAILED' | 'CANCELLED';
 
 export interface ISellerTransaction extends Document {
@@ -33,7 +40,7 @@ const SellerTransactionSchema = new Schema<ISellerTransaction>(
         userObjectId: { type: Schema.Types.ObjectId, ref: 'User' },
         transactionType: {
             type: String,
-            enum: ['STOCK_PURCHASE', 'USER_RECHARGE', 'ADMIN_ADJUSTMENT', 'REFUND', 'REVERSAL'],
+            enum: ['STOCK_PURCHASE', 'USER_RECHARGE', 'SELLER_TRANSFER', 'BEANS_EXCHANGE', 'ADMIN_ADJUSTMENT', 'REFUND', 'REVERSAL'],
             required: true,
             index: true
         },
