@@ -5,6 +5,7 @@ import { AuthRequest } from '../middlewares/authorize.middleware';
 import { User } from '../models/user.model';
 import { Agency, IAgency } from '../models/agency.model';
 import { HostInvitation } from '../models/hostInvitation.model';
+import SystemConfig from '../models/systemConfig.model';
 import { createNotification } from './notificationController';
 import { UserRole } from '../constants/user';
 import sendResponse from '../utils/reponse';
@@ -353,10 +354,51 @@ export const approveHostByAgency = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 403, false, "Only the agency owner or admin can approve hosts");
         }
 
-        // Make user Official Host!
-        const hostUser = await User.findById(invitation.hostObjectId);
+        // Make user Official Host (or process Change Agency / Become Agency approval)
+        const hostUser: any = await User.findById(invitation.hostObjectId);
         if (!hostUser) {
             return sendResponse(res, 404, false, "Host user account not found");
+        }
+
+        if (invitation.requestType === 'become_agency') {
+            hostUser.isAgency = true;
+            hostUser.isAgencyOwner = true;
+            hostUser.hasAgency = true;
+            hostUser.appFeatures = {
+                ...(hostUser.appFeatures || {}),
+                agencyPortal: true,
+                agencyDashboard: true,
+            };
+            const meta = (invitation as any).applicationMeta || {};
+            const newCode = `AGY-${hostUser.userId || Math.floor(10000 + Math.random() * 90000)}`;
+            let newAgency = await Agency.findOne({ ownerId: hostUser._id, isDeleted: { $ne: true } });
+            if (!newAgency) {
+                newAgency = await Agency.create({
+                    name: meta.businessName || `${hostUser.name || 'Official'}'s Agency`,
+                    code: newCode,
+                    ownerId: hostUser._id,
+                    logo: meta.agencyLogo || hostUser.image || '',
+                    commissionRate: 15,
+                    commissionTiers: DEFAULT_COMMISSION_TIERS,
+                    balance: 0,
+                    status: 'active',
+                });
+            }
+            hostUser.agencyId = newAgency._id as any;
+            await hostUser.save();
+            invitation.status = 'APPROVED';
+            invitation.approvedAt = new Date();
+            await invitation.save();
+
+            await createNotification(
+                String(hostUser._id),
+                "🎉 Agency Application Approved!",
+                `Congratulations! Your Become Agency application "${newAgency.name}" has been approved. Agency Center is now unlocked on your Me page.`,
+                'system',
+                { agencyId: newAgency._id, agencyName: newAgency.name, agencyCode: newAgency.code }
+            ).catch(() => {});
+
+            return sendResponse(res, 200, true, "Become Agency application approved!", { agency: newAgency });
         }
 
         hostUser.isHost = true;
@@ -365,6 +407,10 @@ export const approveHostByAgency = async (req: AuthRequest, res: Response) => {
         hostUser.isHostApproved = true;
         hostUser.hostingApproved = true;
         hostUser.agencyId = agency._id as any;
+        hostUser.appFeatures = {
+            ...(hostUser.appFeatures || {}),
+            hostCenter: true,
+        };
         if (hostUser.role === UserRole.USER) {
             hostUser.role = UserRole.HOST;
         }
@@ -653,13 +699,16 @@ export const getJoinAgencyInfo = async (req: AuthRequest, res: Response) => {
         }
 
         const userDoc: any = await User.findById(authUser._id)
-            .select('userId name userName image meethiId customDisplayId uniqueId yaroId hostCode isHost hostStatus agencyId')
+            .select('userId name userName image phoneNumber meethiId customDisplayId uniqueId yaroId hostCode isHost hostStatus agencyId')
             .lean();
         if (!userDoc) {
             return sendResponse(res, 404, false, "User not found");
         }
 
         const hostCode = await ensureUserHostCode(userDoc._id);
+        const sysConfig: any = await SystemConfig.findOne({ key: 'global_config' }).lean();
+        const isChangeAgencyEnabled = sysConfig?.isChangeAgencyEnabled ?? true;
+        const isBecomeAgencyEnabled = sysConfig?.isBecomeAgencyEnabled ?? true;
 
         let currentAgency: any = null;
         if (userDoc.agencyId) {
@@ -674,6 +723,7 @@ export const getJoinAgencyInfo = async (req: AuthRequest, res: Response) => {
                     code: agency.code,
                     logo: agency.logo || ownerObj?.image || '',
                     ownerUserId: ownerObj?.userId || null,
+                    ownerObjectId: ownerObj?._id ? String(ownerObj._id) : null,
                     ownerName: ownerObj?.name || '',
                     commissionRate: agency.commissionRate || 15,
                     status: agency.status || 'active',
@@ -685,24 +735,62 @@ export const getJoinAgencyInfo = async (req: AuthRequest, res: Response) => {
             hostObjectId: userDoc._id,
             status: { $in: ['INVITED', 'PENDING_AGENCY_APPROVAL'] },
         })
+            .populate({
+                path: 'agencyId',
+                select: 'name code logo ownerId',
+                populate: { path: 'ownerId', select: 'userId name image' },
+            })
             .sort({ createdAt: -1 })
             .lean();
+
+        // Find latest pending join agency so UI can show Screenshot 2 confirmation card immediately
+        const pendingJoinInv: any = pendingInvitations.find(
+            (inv: any) => inv.status === 'PENDING_AGENCY_APPROVAL' && (!inv.requestType || inv.requestType === 'join')
+        );
+        let pendingAgency: any = null;
+        if (pendingJoinInv) {
+            const agObj: any = pendingJoinInv.agencyId && typeof pendingJoinInv.agencyId === 'object' ? pendingJoinInv.agencyId : null;
+            const ownerObj: any = agObj?.ownerId && typeof agObj.ownerId === 'object' ? agObj.ownerId : null;
+            pendingAgency = {
+                invitationId: String(pendingJoinInv._id),
+                id: String(agObj?._id || pendingJoinInv.agencyId),
+                name: agObj?.name || pendingJoinInv.agencyName,
+                code: agObj?.code || pendingJoinInv.agencyCode,
+                logo: agObj?.logo || pendingJoinInv.agencyLogo || ownerObj?.image || '',
+                ownerUserId: ownerObj?.userId || null,
+                ownerObjectId: ownerObj?._id ? String(ownerObj._id) : null,
+                ownerName: ownerObj?.name || '',
+                fullName: pendingJoinInv.fullName || '',
+                whatsappNumber: pendingJoinInv.whatsappNumber || '',
+                hostCategories: pendingJoinInv.hostCategories || ['room'],
+                status: 'PENDING_AGENCY_APPROVAL',
+            };
+        }
 
         return sendResponse(res, 200, true, "Join agency info retrieved", {
             userId: userDoc.userId,
             displayId: userDoc.customDisplayId || userDoc.uniqueId || userDoc.meethiId || String(userDoc.userId || ''),
             name: userDoc.name || '',
+            phoneNumber: userDoc.phoneNumber || '',
             hostCode,
             isHost: Boolean(userDoc.isHost || userDoc.hostStatus === 'approved'),
             hostStatus: userDoc.hostStatus || '',
+            isChangeAgencyEnabled,
+            isBecomeAgencyEnabled,
             currentAgency,
+            pendingAgency,
             pendingInvitations: pendingInvitations.map((inv: any) => ({
                 id: String(inv._id),
-                agencyId: String(inv.agencyId),
+                agencyId: String(inv.agencyId?._id || inv.agencyId),
                 agencyName: inv.agencyName,
                 agencyCode: inv.agencyCode,
                 agencyLogo: inv.agencyLogo || '',
                 status: inv.status,
+                requestType: inv.requestType || 'join',
+                fullName: inv.fullName || '',
+                whatsappNumber: inv.whatsappNumber || '',
+                hostCategories: inv.hostCategories || ['room'],
+                verificationVideoUrl: inv.verificationVideoUrl || '',
                 createdAt: inv.createdAt,
             })),
         });
@@ -846,9 +934,31 @@ export const requestJoinAgency = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 401, false, "Unauthorized");
         }
 
-        const { agencyId } = req.body;
+        const {
+            agencyId,
+            fullName,
+            whatsappNumber,
+            hostCategories,
+            verificationVideoUrl,
+        } = req.body;
         if (!agencyId || !mongoose.Types.ObjectId.isValid(String(agencyId))) {
             return sendResponse(res, 400, false, "Valid agencyId is required");
+        }
+        const cleanName = String(fullName || '').trim();
+        const cleanWhatsapp = String(whatsappNumber || '').trim();
+        if (!cleanName) {
+            return sendResponse(res, 400, false, "Please enter your Full Name");
+        }
+        if (!cleanWhatsapp || cleanWhatsapp.replace(/\D/g, '').length < 8) {
+            return sendResponse(res, 400, false, "Please enter a valid WhatsApp Number");
+        }
+        const normalizedCategories = Array.isArray(hostCategories) && hostCategories.length > 0
+            ? hostCategories.map((c: any) => String(c).trim()).filter(Boolean)
+            : ['room'];
+        const includesLive = normalizedCategories.some((c: string) => c.toLowerCase().includes('live'));
+        const cleanVideoUrl = String(verificationVideoUrl || '').trim();
+        if (includesLive && !cleanVideoUrl) {
+            return sendResponse(res, 400, false, "Please record or upload a verification video when selecting Live Host category.");
         }
 
         const userDoc: any = await User.findById(authUser._id);
@@ -914,37 +1024,73 @@ export const requestJoinAgency = async (req: AuthRequest, res: Response) => {
             agencyLogo: agency.logo || '',
             hostUserId: userDoc.userId,
             hostObjectId: userDoc._id,
-            fullName: userDoc.name || String(userDoc.userId),
-            whatsappNumber: userDoc.phoneNumber || '',
+            fullName: cleanName || userDoc.name || String(userDoc.userId),
+            whatsappNumber: cleanWhatsapp || userDoc.phoneNumber || '',
+            hostCategories: normalizedCategories,
+            verificationVideoUrl: cleanVideoUrl,
+            requestType: 'join',
             status: 'PENDING_AGENCY_APPROVAL',
             invitedBy: agency.ownerId,
             appliedAt: new Date(),
         });
 
-        // Notify agency owner so they can approve in Agency Center -> Pending
+        const categoryLabel = normalizedCategories
+            .map((c: string) => (c === 'room' ? 'Group Voice Room' : c === 'live' ? 'Live Host' : c))
+            .join(' + ');
+
+        // Notify agency owner (Inbox -> System AND Agency Center -> Pending)
         if (agency.ownerId) {
             await createNotification(
                 String(agency.ownerId),
-                "📩 New Agency Join Request",
-                `${userDoc.name || 'A user'} (ID: ${userDoc.userId}, Host Code: ${hostCode}) requested to join "${agency.name}". Open Agency Center → Pending to approve.`,
+                "📩 New Host Agency Request",
+                `${cleanName} (ID: ${userDoc.userId}, WhatsApp: ${cleanWhatsapp}, Category: ${categoryLabel}) applied to join "${agency.name}". Open Agency Center → Pending to approve.`,
                 'system',
                 {
                     invitationId: invitation._id,
                     agencyId: agency._id,
                     hostUserId: userDoc.userId,
                     hostCode,
+                    whatsappNumber: cleanWhatsapp,
+                    hostCategories: normalizedCategories,
+                    verificationVideoUrl: cleanVideoUrl,
                     action: 'AGENCY_CENTER',
                 }
             ).catch(() => {});
         }
 
-        return sendResponse(res, 201, true, `Join request sent to "${agency.name}"! Waiting for agency approval.`, {
+        // Notify applicant confirmation in System Inbox
+        await createNotification(
+            String(userDoc._id),
+            "Yaro Team",
+            `Your application to join agency ${agency.name} [ID: ${agency.code}] has been sent! Once approved by the agency, Host Center will appear on your Me page.`,
+            'system',
+            {
+                invitationId: invitation._id,
+                agencyId: agency._id,
+                agencyName: agency.name,
+                agencyCode: agency.code,
+                action: 'JOIN_AGENCY',
+            }
+        ).catch(() => {});
+
+        const ownerDoc: any = agency.ownerId
+            ? await User.findById(agency.ownerId).select('userId name image').lean()
+            : null;
+
+        return sendResponse(res, 201, true, `Request sent to "${agency.name}"! Waiting for agency approval.`, {
             joinedImmediately: false,
             invitation: {
                 id: String(invitation._id),
                 agencyId: String(agency._id),
                 agencyName: agency.name,
                 agencyCode: agency.code,
+                agencyLogo: agency.logo || ownerDoc?.image || '',
+                ownerUserId: ownerDoc?.userId || null,
+                ownerObjectId: ownerDoc?._id ? String(ownerDoc._id) : null,
+                ownerName: ownerDoc?.name || '',
+                fullName: invitation.fullName,
+                whatsappNumber: invitation.whatsappNumber,
+                hostCategories: normalizedCategories,
                 status: invitation.status,
             },
         });
@@ -1070,5 +1216,294 @@ export const declineAgencyInvitation = async (req: AuthRequest, res: Response) =
     } catch (error: any) {
         console.error("Error in declineAgencyInvitation:", error);
         return sendResponse(res, 500, false, error.message || "Failed to decline invitation");
+    }
+};
+
+/**
+ * 15. Change Agency Request (Screenshot 3)
+ * Rules: Once every 30 days (approved or rejected); auto-approved if not reviewed in 3 days.
+ * POST /api/agency/change-request
+ */
+export const requestChangeAgency = async (req: AuthRequest, res: Response) => {
+    try {
+        const authUser = req.user;
+        if (!authUser) {
+            return sendResponse(res, 401, false, "Unauthorized");
+        }
+
+        const sysConfig: any = await SystemConfig.findOne({ key: 'global_config' }).lean();
+        if (sysConfig && sysConfig.isChangeAgencyEnabled === false) {
+            return sendResponse(res, 403, false, "Change Agency option is currently disabled by management.");
+        }
+
+        const rawNewAgencyId = String(req.body?.newAgencyUserId || req.body?.query || '').trim();
+        if (!rawNewAgencyId) {
+            return sendResponse(res, 400, false, "Please enter the New Agency's User ID");
+        }
+
+        const userDoc: any = await User.findById(authUser._id);
+        if (!userDoc) {
+            return sendResponse(res, 404, false, "User not found");
+        }
+
+        // 30-day cooldown check (approved or rejected)
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const recentChange = await HostInvitation.findOne({
+            hostObjectId: userDoc._id,
+            requestType: 'change_agency',
+            createdAt: { $gte: thirtyDaysAgo },
+        }).sort({ createdAt: -1 }).lean();
+
+        if (recentChange) {
+            return sendResponse(
+                res,
+                400,
+                false,
+                "You can only apply to change agency once every 30 days, whether approved or rejected."
+            );
+        }
+
+        // Find target New Agency by owner User ID or code
+        let targetAgency: any = null;
+        const numId = Number(rawNewAgencyId);
+        const ownerOr: any[] = [
+            { meethiId: rawNewAgencyId },
+            { customDisplayId: rawNewAgencyId },
+            { uniqueId: rawNewAgencyId },
+            { yaroId: rawNewAgencyId },
+        ];
+        if (!Number.isNaN(numId) && numId > 0) ownerOr.unshift({ userId: numId });
+        const ownerDoc: any = await User.findOne({ $or: ownerOr, isDeleted: { $ne: true } })
+            .select('_id userId name image isAgency isAgencyOwner hasAgency agencyId role appFeatures')
+            .lean();
+
+        if (ownerDoc) {
+            targetAgency = await Agency.findOne({ ownerId: ownerDoc._id, isDeleted: { $ne: true } }).lean();
+            if (!targetAgency && ownerDoc.agencyId) {
+                targetAgency = await Agency.findOne({ _id: ownerDoc.agencyId, isDeleted: { $ne: true } }).lean();
+            }
+            if (
+                !targetAgency &&
+                (ownerDoc.isAgency || ownerDoc.isAgencyOwner || ownerDoc.role === 'agency' || ownerDoc.appFeatures?.agencyPortal)
+            ) {
+                const created = await Agency.create({
+                    name: `${ownerDoc.name || 'Official'}'s Agency`,
+                    code: `AGY-${ownerDoc.userId || Math.floor(10000 + Math.random() * 90000)}`,
+                    ownerId: ownerDoc._id,
+                    logo: ownerDoc.image || '',
+                    commissionRate: 15,
+                    commissionTiers: DEFAULT_COMMISSION_TIERS,
+                    balance: 0,
+                    status: 'active',
+                });
+                targetAgency = created.toObject();
+            }
+        }
+        if (!targetAgency) {
+            const escaped = rawNewAgencyId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            targetAgency = await Agency.findOne({ code: { $regex: `^${escaped}$`, $options: 'i' }, isDeleted: { $ne: true } }).lean();
+        }
+
+        if (!targetAgency || targetAgency.status === 'blocked') {
+            return sendResponse(res, 404, false, `New Agency with ID "${rawNewAgencyId}" not found.`);
+        }
+        if (userDoc.agencyId && String(userDoc.agencyId) === String(targetAgency._id)) {
+            return sendResponse(res, 400, false, "You are already in this agency.");
+        }
+
+        const autoApproveAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+        const changeReq = await HostInvitation.create({
+            agencyId: targetAgency._id,
+            agencyCode: targetAgency.code,
+            agencyName: targetAgency.name,
+            agencyLogo: targetAgency.logo || '',
+            hostUserId: userDoc.userId,
+            hostObjectId: userDoc._id,
+            fullName: userDoc.name || String(userDoc.userId),
+            whatsappNumber: userDoc.phoneNumber || '',
+            requestType: 'change_agency',
+            previousAgencyId: userDoc.agencyId || undefined,
+            autoApproveAt,
+            status: 'PENDING_AGENCY_APPROVAL',
+            invitedBy: targetAgency.ownerId,
+            appliedAt: new Date(),
+        });
+
+        // Notify both current agency owner and new agency owner
+        if (targetAgency.ownerId) {
+            await createNotification(
+                String(targetAgency.ownerId),
+                "🔄 Host Change Agency Request",
+                `${userDoc.name || 'User'} (ID: ${userDoc.userId}) applied to transfer into "${targetAgency.name}". Auto-approves in 3 days if not reviewed.`,
+                'system',
+                { invitationId: changeReq._id, agencyId: targetAgency._id, action: 'AGENCY_CENTER' }
+            ).catch(() => {});
+        }
+        if (userDoc.agencyId) {
+            const oldAgency: any = await Agency.findById(userDoc.agencyId).select('ownerId name').lean();
+            if (oldAgency?.ownerId) {
+                await createNotification(
+                    String(oldAgency.ownerId),
+                    "🔄 Host Applied to Change Agency",
+                    `${userDoc.name || 'Host'} (ID: ${userDoc.userId}) applied to change from "${oldAgency.name}" to "${targetAgency.name}".`,
+                    'system',
+                    { invitationId: changeReq._id, agencyId: oldAgency._id }
+                ).catch(() => {});
+            }
+        }
+
+        return sendResponse(res, 201, true, `Change agency request sent to "${targetAgency.name}". If not reviewed within 3 days, it will be automatically approved.`, {
+            request: changeReq,
+        });
+    } catch (error: any) {
+        console.error("Error in requestChangeAgency:", error);
+        return sendResponse(res, 500, false, error.message || "Failed to apply for agency change");
+    }
+};
+
+/**
+ * 16. Become Agency Application (Screenshot 4 + Referral-Style Form with 2 Categories: Group Voice Room Agency & Live Agency)
+ * Rules: 14-day cooldown after rejection; auto-approved if not reviewed in 3 days.
+ * POST /api/agency/apply-become
+ */
+export const applyBecomeAgency = async (req: AuthRequest, res: Response) => {
+    try {
+        const authUser = req.user;
+        if (!authUser) {
+            return sendResponse(res, 401, false, "Unauthorized");
+        }
+
+        const sysConfig: any = await SystemConfig.findOne({ key: 'global_config' }).lean();
+        if (sysConfig && sysConfig.isBecomeAgencyEnabled === false) {
+            return sendResponse(res, 403, false, "Become Agency option is currently disabled by management.");
+        }
+
+        const userDoc: any = await User.findById(authUser._id);
+        if (!userDoc) {
+            return sendResponse(res, 404, false, "User not found");
+        }
+
+        // 14-day cooldown after rejection
+        const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+        const recentRejected = await HostInvitation.findOne({
+            hostObjectId: userDoc._id,
+            requestType: 'become_agency',
+            status: 'REJECTED',
+            rejectedAt: { $gte: fourteenDaysAgo },
+        }).lean();
+
+        if (recentRejected) {
+            return sendResponse(
+                res,
+                400,
+                false,
+                "Your previous agency application was rejected. You can apply again after 14 days."
+            );
+        }
+
+        const {
+            businessName,
+            agencyLogo,
+            agencyCategories,
+            city,
+            state,
+            district,
+            country,
+            address,
+            managerName,
+            email,
+            phone,
+            age,
+            gender,
+            expectedHostCount,
+            targetMonthlyHours,
+            payoutUpiOrBank,
+            documents,
+            verificationVideoUrl,
+        } = req.body;
+
+        if (!String(businessName || '').trim()) {
+            return sendResponse(res, 400, false, "Agency / Business Name is required");
+        }
+        if (!String(managerName || '').trim() || !String(phone || '').trim()) {
+            return sendResponse(res, 400, false, "Manager Name and WhatsApp / Phone Number are required");
+        }
+        const cats = Array.isArray(agencyCategories) && agencyCategories.length > 0
+            ? agencyCategories.map((c: any) => String(c).trim()).filter(Boolean)
+            : ['group_voice_room'];
+
+        // Link to current parent agency if user has one, else platform official agency fallback
+        let parentAgency: any = userDoc.agencyId
+            ? await Agency.findById(userDoc.agencyId).lean()
+            : null;
+        if (!parentAgency) {
+            parentAgency = await Agency.findOne({ isDeleted: { $ne: true } }).sort({ createdAt: 1 }).lean();
+        }
+
+        const autoApproveAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+        const becomeReq = await HostInvitation.create({
+            agencyId: parentAgency ? parentAgency._id : userDoc._id,
+            agencyCode: parentAgency?.code || 'PLATFORM',
+            agencyName: String(businessName).trim(),
+            agencyLogo: String(agencyLogo || userDoc.image || ''),
+            hostUserId: userDoc.userId,
+            hostObjectId: userDoc._id,
+            fullName: String(managerName).trim(),
+            whatsappNumber: String(phone).trim(),
+            agencyCategories: cats,
+            verificationVideoUrl: String(verificationVideoUrl || ''),
+            requestType: 'become_agency',
+            previousAgencyId: userDoc.agencyId || undefined,
+            autoApproveAt,
+            applicationMeta: {
+                businessName: String(businessName).trim(),
+                agencyLogo: String(agencyLogo || ''),
+                agencyCategories: cats,
+                city: String(city || ''),
+                state: String(state || ''),
+                district: String(district || ''),
+                country: String(country || 'India'),
+                address: String(address || ''),
+                managerName: String(managerName).trim(),
+                email: String(email || ''),
+                phone: String(phone).trim(),
+                age: age ? Number(age) : undefined,
+                gender: String(gender || ''),
+                expectedHostCount: String(expectedHostCount || '10-25'),
+                targetMonthlyHours: String(targetMonthlyHours || '1000+'),
+                payoutUpiOrBank: String(payoutUpiOrBank || ''),
+                documents: Array.isArray(documents) ? documents : [],
+            },
+            status: 'PENDING_AGENCY_APPROVAL',
+            invitedBy: parentAgency?.ownerId || userDoc._id,
+            appliedAt: new Date(),
+        });
+
+        // Notify parent agency owner (if applicable) & applicant
+        if (parentAgency?.ownerId && String(parentAgency.ownerId) !== String(userDoc._id)) {
+            await createNotification(
+                String(parentAgency.ownerId),
+                "🏢 New Become Agency Application",
+                `${managerName} (ID: ${userDoc.userId}) applied to become an Agency ("${businessName}" — ${cats.join(', ')}). Auto-approves in 3 days if not reviewed.`,
+                'system',
+                { invitationId: becomeReq._id, agencyId: parentAgency._id, action: 'AGENCY_CENTER' }
+            ).catch(() => {});
+        }
+
+        await createNotification(
+            String(userDoc._id),
+            "🏢 Agency Application Submitted",
+            `Your application to become an Agency ("${businessName}") has been submitted! If not reviewed within 3 days, it will be automatically approved.`,
+            'system',
+            { invitationId: becomeReq._id }
+        ).catch(() => {});
+
+        return sendResponse(res, 201, true, "Agency application submitted successfully! It will be reviewed within 3 days.", {
+            applicationId: String(becomeReq._id),
+            application: becomeReq,
+        });
+    } catch (error: any) {
+        console.error("Error in applyBecomeAgency:", error);
+        return sendResponse(res, 500, false, error.message || "Failed to submit agency application");
     }
 };

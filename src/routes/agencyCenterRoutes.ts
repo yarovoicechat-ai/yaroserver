@@ -17,7 +17,9 @@ import {
     searchAgencyByUserId,
     requestJoinAgency,
     acceptAgencyInvitation,
-    declineAgencyInvitation
+    declineAgencyInvitation,
+    requestChangeAgency,
+    applyBecomeAgency
 } from '../controllers/agencyCenterController';
 
 const router = Router();
@@ -26,6 +28,8 @@ const router = Router();
 router.get('/join-info', verifyToken, getJoinAgencyInfo);
 router.get('/search', verifyToken, searchAgencyByUserId);
 router.post('/join-request', verifyToken, requestJoinAgency);
+router.post('/change-request', verifyToken, requestChangeAgency);
+router.post('/apply-become', verifyToken, applyBecomeAgency);
 
 // Host Center (for host to see their agency number, name, logo)
 router.get('/host-center', verifyToken, getHostCenter);

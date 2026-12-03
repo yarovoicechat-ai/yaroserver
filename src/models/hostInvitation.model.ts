@@ -1,6 +1,7 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
 export type HostInvitationStatus = 'INVITED' | 'PENDING_AGENCY_APPROVAL' | 'APPROVED' | 'REJECTED' | 'BANNED';
+export type HostInvitationRequestType = 'join' | 'change_agency' | 'become_agency';
 
 export interface IHostInvitation extends Document {
     agencyId: mongoose.Types.ObjectId;
@@ -11,6 +12,13 @@ export interface IHostInvitation extends Document {
     hostObjectId: mongoose.Types.ObjectId;
     fullName?: string;
     whatsappNumber?: string;
+    hostCategories?: string[];
+    agencyCategories?: string[];
+    verificationVideoUrl?: string;
+    requestType?: HostInvitationRequestType;
+    previousAgencyId?: mongoose.Types.ObjectId;
+    autoApproveAt?: Date;
+    applicationMeta?: Record<string, any>;
     status: HostInvitationStatus;
     invitedBy: mongoose.Types.ObjectId;
     appliedAt?: Date;
@@ -32,6 +40,18 @@ const HostInvitationSchema = new Schema<IHostInvitation>({
     hostObjectId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     fullName: { type: String, default: '' },
     whatsappNumber: { type: String, default: '' },
+    hostCategories: { type: [String], default: ['room'] },
+    agencyCategories: { type: [String], default: [] },
+    verificationVideoUrl: { type: String, default: '' },
+    requestType: {
+        type: String,
+        enum: ['join', 'change_agency', 'become_agency'],
+        default: 'join',
+        index: true
+    },
+    previousAgencyId: { type: Schema.Types.ObjectId, ref: 'Agency' },
+    autoApproveAt: { type: Date },
+    applicationMeta: { type: Schema.Types.Mixed, default: {} },
     status: {
         type: String,
         enum: ['INVITED', 'PENDING_AGENCY_APPROVAL', 'APPROVED', 'REJECTED', 'BANNED'],

@@ -27,6 +27,8 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
       isCpEnabled: config?.isCpEnabled ?? true,
       isInviteEarnEnabled: config?.isInviteEarnEnabled ?? false,
       isDailyTaskEnabled: config?.isDailyTaskEnabled ?? true,
+      isChangeAgencyEnabled: config?.isChangeAgencyEnabled ?? true,
+      isBecomeAgencyEnabled: config?.isBecomeAgencyEnabled ?? true,
       maintenanceMode: config?.maintenanceMode ?? false,
       storeCategories: config?.storeCategories || [],
       defaultSeatMicImage: config?.defaultSeatMicImage || '',
@@ -53,6 +55,7 @@ export const updateAppConfig = async (req: Request, res: Response) => {
   try {
     const {
       isFamilyEnabled, isCpEnabled, isInviteEarnEnabled, isDailyTaskEnabled,
+      isChangeAgencyEnabled, isBecomeAgencyEnabled,
       maintenanceMode, metadata, feature, enabled,
       defaultSeatMicImage, defaultSeatLockImage, defaultRoomThemeImage,
       seatMicOptions, seatLockOptions, roomThemeOptions,
@@ -67,10 +70,18 @@ export const updateAppConfig = async (req: Request, res: Response) => {
     if (feature === 'dailyTask' || feature === 'dailyTasks' || feature === 'isDailyTaskEnabled') {
       update.isDailyTaskEnabled = Boolean(enabled);
     }
+    if (feature === 'changeAgency' || feature === 'isChangeAgencyEnabled') {
+      update.isChangeAgencyEnabled = Boolean(enabled);
+    }
+    if (feature === 'becomeAgency' || feature === 'isBecomeAgencyEnabled') {
+      update.isBecomeAgencyEnabled = Boolean(enabled);
+    }
     if (isFamilyEnabled !== undefined) update.isFamilyEnabled = Boolean(isFamilyEnabled);
     if (isCpEnabled !== undefined) update.isCpEnabled = Boolean(isCpEnabled);
     if (isInviteEarnEnabled !== undefined) update.isInviteEarnEnabled = Boolean(isInviteEarnEnabled);
     if (isDailyTaskEnabled !== undefined) update.isDailyTaskEnabled = Boolean(isDailyTaskEnabled);
+    if (isChangeAgencyEnabled !== undefined) update.isChangeAgencyEnabled = Boolean(isChangeAgencyEnabled);
+    if (isBecomeAgencyEnabled !== undefined) update.isBecomeAgencyEnabled = Boolean(isBecomeAgencyEnabled);
     if (maintenanceMode !== undefined) update.maintenanceMode = Boolean(maintenanceMode);
     if (defaultSeatMicImage !== undefined) update.defaultSeatMicImage = String(defaultSeatMicImage);
     if (defaultSeatLockImage !== undefined) update.defaultSeatLockImage = String(defaultSeatLockImage);
