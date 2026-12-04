@@ -44,6 +44,7 @@ export enum Gender {
 export enum RechargeType {
   ONLINE = 'online',
   OFFLINE = 'offline',
+  SELLER_CREDIT = 'seller_credit',
   GOOGLE_PLAY = 'google_play',
   REFERRAL_REGISTRATION_REWARD = 'referral_registration_reward',
   REFERRAL_CALL_REWARD = 'referral_call_reward',

@@ -9,6 +9,7 @@ import { RechargeHistory } from '../models/RechargeHistory';
 import { AuditLog } from '../models/auditLog.model';
 import { createNotification } from './notificationController';
 import { getActiveSellerPricing } from './sellerController';
+import { RechargeType } from '../constants/user';
 import sendResponse from '../utils/reponse';
 
 const BEANS_PER_UNIT = 10000;
@@ -53,7 +54,12 @@ async function runWithTransaction<T>(fn: (session: mongoose.ClientSession | null
 }
 
 async function resolveTargetByIdentifier(rawId: string) {
-  const clean = String(rawId || '').trim();
+  let clean = String(rawId || '').trim();
+  if (!clean) return null;
+  if (/^id\s*[:#-]?\s*/i.test(clean)) {
+    clean = clean.replace(/^id\s*[:#-]?\s*/i, '').trim();
+  }
+  const withoutAt = clean.startsWith('@') ? clean.slice(1).trim() : clean;
   if (!clean) return null;
 
   const num = Number(clean);
@@ -62,6 +68,12 @@ async function resolveTargetByIdentifier(rawId: string) {
     { customDisplayId: clean },
     { uniqueId: clean },
     { userName: clean },
+    { userName: withoutAt },
+    { userName: `@${withoutAt}` },
+    { employeeCode: clean },
+    { employeeCode: clean.toUpperCase() },
+    { specialCode: clean },
+    { specialCode: clean.toUpperCase() },
   ];
   if (mongoose.Types.ObjectId.isValid(clean)) {
     orConds.push({ _id: new mongoose.Types.ObjectId(clean) });
@@ -431,10 +443,11 @@ export const transferOfflineCoins = async (req: AuthRequest, res: Response) => {
     }
 
     const targetIsSeller = isUserSellerEligible(target);
+    const targetRoleLower = String(target.role || '').toLowerCase();
     if (mode === 'coinseller' && !targetIsSeller) {
       return sendResponse(res, 400, false, 'Target user is not an authorized Coin Seller');
     }
-    if (mode === 'user' && ['coinSeller', 'seller', 'agency'].includes(String(target.role))) {
+    if (mode === 'user' && ['coinseller', 'seller', 'agency'].includes(targetRoleLower)) {
       return sendResponse(res, 400, false, 'Select "Coinseller" sales method to transfer to a Coin Seller');
     }
 
@@ -512,11 +525,12 @@ export const transferOfflineCoins = async (req: AuthRequest, res: Response) => {
           [
             {
               userId: target.userId,
+              sellerId: sellerDoc.userId,
               userObjectId: target._id,
               diamonds: numAmount,
               coins: 0,
               amount: customerAmount,
-              type: 'seller_credit',
+              type: RechargeType.SELLER_CREDIT,
               paymentGateway: 'coin_seller_portal',
               date: new Date(),
             },

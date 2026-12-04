@@ -9,6 +9,10 @@ import { SellerPricingConfig } from '../models/sellerPricingConfig.model';
 import { AuditLog } from '../models/auditLog.model';
 import sendResponse from '../utils/reponse';
 
+const ADMIN_SELLER_ROLES = ['owner', 'operator', 'superadmin', 'super_admin', 'super-admin', 'admin'];
+const isAdminSellerAuthorized = (user: any) =>
+    Boolean(user && ADMIN_SELLER_ROLES.includes(String(user.role || '').toLowerCase()));
+
 /**
  * Admin: Approve Stock Request (Atomic MongoDB Transaction)
  * POST /api/admin/sellers/stock-requests/:id/approve
@@ -16,7 +20,7 @@ import sendResponse from '../utils/reponse';
 export const approveStockRequest = async (req: AuthRequest, res: Response) => {
     try {
         const adminAuth = req.user;
-        if (!adminAuth || !['owner', 'operator', 'superAdmin', 'admin'].includes(adminAuth.role)) {
+        if (!adminAuth || !isAdminSellerAuthorized(adminAuth)) {
             return sendResponse(res, 403, false, "Access denied. Admin authorization required.");
         }
 
@@ -179,7 +183,7 @@ export const rejectStockRequest = async (req: AuthRequest, res: Response) => {
 export const getAllStockRequestsAdmin = async (req: AuthRequest, res: Response) => {
     try {
         const adminAuth = req.user;
-        if (!adminAuth || !['owner', 'operator', 'superAdmin', 'admin'].includes(adminAuth.role)) {
+        if (!adminAuth || !isAdminSellerAuthorized(adminAuth)) {
             return sendResponse(res, 403, false, "Access denied.");
         }
 
@@ -224,7 +228,7 @@ export const getAllStockRequestsAdmin = async (req: AuthRequest, res: Response) 
 export const updateSellerPricingConfig = async (req: AuthRequest, res: Response) => {
     try {
         const adminAuth = req.user;
-        if (!adminAuth || !['owner', 'operator', 'superAdmin'].includes(adminAuth.role)) {
+        if (!adminAuth || !['owner', 'operator', 'superadmin', 'super_admin', 'super-admin'].includes(String(adminAuth.role || '').toLowerCase())) {
             return sendResponse(res, 403, false, "Access denied. Only Super Admin or Owner can modify pricing rules.");
         }
 
@@ -264,17 +268,28 @@ export const updateSellerPricingConfig = async (req: AuthRequest, res: Response)
 export const verifySellerForAdmin = async (req: AuthRequest, res: Response) => {
     try {
         const { sellerId } = req.params;
-        const queryStr = (sellerId || req.query.sellerId || '').toString().trim();
+        let queryStr = (sellerId || req.query.sellerId || '').toString().trim();
+        if (/^id\s*[:#-]?\s*/i.test(queryStr)) {
+            queryStr = queryStr.replace(/^id\s*[:#-]?\s*/i, '').trim();
+        }
         if (!queryStr) {
             return sendResponse(res, 400, false, "Seller Code or ID is required");
         }
 
-        const numId = parseInt(queryStr, 10);
-        const query = isNaN(numId)
-            ? { $or: [{ userName: queryStr }, { meethiId: queryStr }, { employeeCode: queryStr }, { specialCode: queryStr }], isDeleted: false }
-            : { $or: [{ userId: numId }, { meethiId: queryStr }, { employeeCode: queryStr }], isDeleted: false };
+        const numId = Number(queryStr);
+        const orConds: any[] = [
+            { userName: queryStr },
+            { meethiId: queryStr },
+            { employeeCode: queryStr },
+            { employeeCode: queryStr.toUpperCase() },
+            { specialCode: queryStr },
+            { specialCode: queryStr.toUpperCase() },
+        ];
+        if (!isNaN(numId) && Number.isFinite(numId)) {
+            orConds.push({ userId: numId });
+        }
 
-        const seller = await User.findOne(query).select('userId name userName meethiId employeeCode sellerCoins isCoinSeller diamonds coins role status isBlocked image');
+        const seller = await User.findOne({ $or: orConds, isDeleted: { $ne: true } }).select('userId name userName meethiId employeeCode sellerCoins isCoinSeller diamonds coins role status isBlocked image');
         if (!seller) {
             return sendResponse(res, 404, false, "Seller account not found");
         }
@@ -312,12 +327,15 @@ export const verifySellerForAdmin = async (req: AuthRequest, res: Response) => {
 export const adminCreditSellerDiamonds = async (req: AuthRequest, res: Response) => {
     try {
         const adminAuth = req.user;
-        if (!adminAuth || !['owner', 'operator', 'superAdmin', 'admin'].includes(adminAuth.role)) {
+        if (!adminAuth || !isAdminSellerAuthorized(adminAuth)) {
             return sendResponse(res, 403, false, "Access denied. Admin authorization required.");
         }
 
         const { sellerId, sellerCode, diamonds, payableAmount } = req.body;
-        const targetQuery = (sellerId || sellerCode || '').toString().trim();
+        let targetQuery = (sellerId || sellerCode || '').toString().trim();
+        if (/^id\s*[:#-]?\s*/i.test(targetQuery)) {
+            targetQuery = targetQuery.replace(/^id\s*[:#-]?\s*/i, '').trim();
+        }
 
         if (!targetQuery) {
             return sendResponse(res, 400, false, "Seller ID or Seller Code is required");
@@ -328,12 +346,20 @@ export const adminCreditSellerDiamonds = async (req: AuthRequest, res: Response)
             return sendResponse(res, 400, false, "Diamonds amount must be a positive whole integer");
         }
 
-        const numId = parseInt(targetQuery, 10);
-        const query = isNaN(numId)
-            ? { $or: [{ userName: targetQuery }, { meethiId: targetQuery }, { employeeCode: targetQuery }, { specialCode: targetQuery }], isDeleted: false }
-            : { $or: [{ userId: numId }, { meethiId: targetQuery }, { employeeCode: targetQuery }], isDeleted: false };
+        const numId = Number(targetQuery);
+        const orConds: any[] = [
+            { userName: targetQuery },
+            { meethiId: targetQuery },
+            { employeeCode: targetQuery },
+            { employeeCode: targetQuery.toUpperCase() },
+            { specialCode: targetQuery },
+            { specialCode: targetQuery.toUpperCase() },
+        ];
+        if (!isNaN(numId) && Number.isFinite(numId)) {
+            orConds.push({ userId: numId });
+        }
 
-        const sellerDoc = await User.findOne(query);
+        const sellerDoc = await User.findOne({ $or: orConds, isDeleted: { $ne: true } });
         if (!sellerDoc) {
             return sendResponse(res, 404, false, `Seller account '${targetQuery}' not found`);
         }

@@ -10,6 +10,7 @@ import { RechargeHistory } from '../models/RechargeHistory';
 import { AuditLog } from '../models/auditLog.model';
 import { Request as RequestModel, RequestStatus } from '../models/request.model';
 import { evaluateReferralRechargeReward } from '../services/referralMilestoneService';
+import { RechargeType } from '../constants/user';
 import sendResponse from '../utils/reponse';
 
 /**
@@ -303,11 +304,12 @@ export const rechargeUserBySeller = async (req: AuthRequest, res: Response) => {
             await RechargeHistory.create(
                 [{
                     userId: targetUser.userId,
+                    sellerId: sellerDoc.userId,
                     userObjectId: targetUser._id,
                     diamonds: numDiamonds,
                     coins: 0,
                     amount: sellerCost,
-                    type: 'seller_credit',
+                    type: RechargeType.SELLER_CREDIT,
                     paymentGateway: 'seller_portal',
                     date: new Date()
                 }],
