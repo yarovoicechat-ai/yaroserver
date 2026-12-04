@@ -925,8 +925,146 @@ export const listRequests = async (req: AuthRequest, res: Response) => {
       RequestModel.countDocuments(filter),
     ]);
 
+    // Batch-resolve inviter & applicant User records so every request shows Inviter Name, Applicant Name, Gender, Mobile & Email
+    const inviterObjectIds = new Set<string>();
+    const inviterUserIds = new Set<number>();
+    const inviterCodes = new Set<string>();
+    const applicantEmails = new Set<string>();
+    const applicantNumericIds = new Set<number>();
+
+    for (const rawReq of requests) {
+      const r: any = rawReq.toObject ? rawReq.toObject() : rawReq;
+      const d = r.data || {};
+      const refUid = String(r.referralUserId || '').trim();
+      const createdByStr = String(r.createdBy || '').trim();
+      if (mongoose.Types.ObjectId.isValid(refUid)) inviterObjectIds.add(refUid);
+      else if (refUid && /^\d+$/.test(refUid)) inviterUserIds.add(Number(refUid));
+      if (mongoose.Types.ObjectId.isValid(createdByStr)) inviterObjectIds.add(createdByStr);
+      else if (createdByStr && /^\d+$/.test(createdByStr)) inviterUserIds.add(Number(createdByStr));
+
+      for (const rawCode of [r.referralCode, d.referralCode, d.referrerCode, d.agencyCode, d.parentOperator, d.parentOwner]) {
+        const cleanCode = String(rawCode || '').trim();
+        if (cleanCode && !['direct', 'public', 'user', 'self', 'recruitment_sync'].includes(cleanCode.toLowerCase())) {
+          inviterCodes.add(cleanCode);
+          inviterCodes.add(cleanCode.toUpperCase());
+        }
+      }
+
+      const appEmail = String(d.email || d.officialEmail || d.emailId || '').toLowerCase().trim();
+      if (appEmail) applicantEmails.add(appEmail);
+      const appUid = Number(r.userId || r.generatedUserId || d.userId || 0);
+      if (appUid > 0) applicantNumericIds.add(appUid);
+    }
+
+    const lookupOrs: any[] = [];
+    if (inviterObjectIds.size > 0) lookupOrs.push({ _id: { $in: Array.from(inviterObjectIds) } });
+    if (inviterUserIds.size > 0 || applicantNumericIds.size > 0) {
+      lookupOrs.push({ userId: { $in: Array.from(new Set([...inviterUserIds, ...applicantNumericIds])) } });
+    }
+    if (inviterCodes.size > 0) {
+      const codesArr = Array.from(inviterCodes);
+      lookupOrs.push({ referralCode: { $in: codesArr } });
+      lookupOrs.push({ specialCode: { $in: codesArr } });
+      lookupOrs.push({ employeeCode: { $in: codesArr } });
+      lookupOrs.push({ meethiId: { $in: codesArr } });
+    }
+    if (applicantEmails.size > 0) {
+      lookupOrs.push({ email: { $in: Array.from(applicantEmails) } });
+    }
+
+    const relatedUsers = lookupOrs.length > 0
+      ? await User.find({ $or: lookupOrs })
+          .select('_id userId name email phoneNumber gender referralCode specialCode employeeCode meethiId')
+          .lean()
+      : [];
+
+    const userByObjId = new Map<string, any>();
+    const userByNumId = new Map<number, any>();
+    const userByCode = new Map<string, any>();
+    const userByEmail = new Map<string, any>();
+    for (const u of relatedUsers as any[]) {
+      userByObjId.set(String(u._id), u);
+      if (u.userId) userByNumId.set(Number(u.userId), u);
+      if (u.email) userByEmail.set(String(u.email).toLowerCase().trim(), u);
+      for (const c of [u.referralCode, u.specialCode, u.employeeCode, u.meethiId]) {
+        if (c) userByCode.set(String(c).trim().toUpperCase(), u);
+      }
+    }
+
+    const isPlaceholderInviter = (val: unknown) => {
+      const s = String(val || '').trim();
+      if (!s) return true;
+      return (
+        ['user', 'public', 'self', 'direct', 'recruitment_sync', 'direct application', 'direct mobile app application', 'direct recruitment portal', 'direct / organic'].includes(s.toLowerCase()) ||
+        /^referral\s*:/i.test(s)
+      );
+    };
+
     const mappedRequests = await Promise.all(requests.map(async (reqItem: any) => {
       const docObj = reqItem.toObject ? reqItem.toObject() : { ...reqItem };
+      docObj.data = docObj.data && typeof docObj.data === 'object' ? { ...docObj.data } : {};
+
+      // Enrich inviter info
+      const refUid = String(docObj.referralUserId || '').trim();
+      const createdByStr = String(docObj.createdBy || '').trim();
+      const candidateCode = String(
+        docObj.referralCode || docObj.data.referralCode || docObj.data.referrerCode || docObj.data.agencyCode || ''
+      ).trim();
+      const matchedInviter =
+        userByObjId.get(refUid) ||
+        (/^\d+$/.test(refUid) ? userByNumId.get(Number(refUid)) : undefined) ||
+        userByCode.get(candidateCode.toUpperCase()) ||
+        userByObjId.get(createdByStr) ||
+        (/^\d+$/.test(createdByStr) ? userByNumId.get(Number(createdByStr)) : undefined) ||
+        undefined;
+
+      const resolvedInviterCode =
+        matchedInviter?.referralCode ||
+        matchedInviter?.specialCode ||
+        matchedInviter?.employeeCode ||
+        candidateCode;
+      const existingInviterStr = !isPlaceholderInviter(docObj.data.invitedByName)
+        ? String(docObj.data.invitedByName).trim()
+        : !isPlaceholderInviter(docObj.referralOwner)
+          ? String(docObj.referralOwner).trim()
+          : !isPlaceholderInviter(docObj.data.invitedBy)
+            ? String(docObj.data.invitedBy).trim()
+            : '';
+      const resolvedInviterName = matchedInviter?.name || matchedInviter?.email || existingInviterStr;
+
+      if (matchedInviter) {
+        docObj.submittedBy = {
+          _id: matchedInviter._id,
+          name: matchedInviter.name || matchedInviter.email || 'Referrer',
+          email: matchedInviter.email || '',
+          referralCode: resolvedInviterCode || '',
+        };
+      }
+      if (resolvedInviterName) {
+        docObj.inviterName = resolvedInviterName;
+        docObj.inviterCode = resolvedInviterCode || '';
+        docObj.data.invitedByName = resolvedInviterName;
+        if (isPlaceholderInviter(docObj.data.invitedBy) || (resolvedInviterCode && String(docObj.data.invitedBy || '').trim().toUpperCase() === resolvedInviterCode.toUpperCase())) {
+          docObj.data.invitedBy = resolvedInviterCode && !resolvedInviterName.includes(resolvedInviterCode)
+            ? `${resolvedInviterName} (${resolvedInviterCode})`
+            : resolvedInviterName;
+        }
+      }
+
+      // Backfill applicant Name / Gender / Mobile / Email from linked User if missing on request data
+      const appEmail = String(docObj.data.email || docObj.data.officialEmail || docObj.data.emailId || '').toLowerCase().trim();
+      const appUid = Number(docObj.userId || docObj.generatedUserId || docObj.data.userId || 0);
+      const matchedApplicant = (appUid > 0 ? userByNumId.get(appUid) : undefined) || (appEmail ? userByEmail.get(appEmail) : undefined);
+      if (matchedApplicant) {
+        if (!docObj.data.name && !docObj.data.fullName && matchedApplicant.name) docObj.data.name = matchedApplicant.name;
+        if (!docObj.data.gender && matchedApplicant.gender) docObj.data.gender = matchedApplicant.gender;
+        if (!docObj.data.email && matchedApplicant.email) docObj.data.email = matchedApplicant.email;
+        if (!docObj.data.phoneNumber && !docObj.data.mobile && matchedApplicant.phoneNumber) {
+          docObj.data.phoneNumber = matchedApplicant.phoneNumber;
+          docObj.data.mobile = matchedApplicant.phoneNumber;
+        }
+      }
+
       if (docObj.role === 'host' || docObj.requestType === 'Host Request') {
         docObj.data = docObj.data || {};
         if (!docObj.data.voiceAudioUrl && !docObj.data.audio && !docObj.data.voice) {

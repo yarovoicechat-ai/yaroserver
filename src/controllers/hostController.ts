@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from "express";
+import mongoose from "mongoose";
 import sendResponse from "../utils/reponse";
 // import { deleteFromS3, uploadToS3 } from "../utils/uploadS3";
 import { AuthRequest } from "../middlewares/authorize.middleware";
@@ -82,17 +83,49 @@ export const applyHost = async (req: AuthRequest, res: Response, next: NextFunct
         try {
             const applicantName = req.body.name || req.body.fullName || userObj?.name || 'Host Applicant';
             const applicantEmail = req.body.email || userObj?.email || '';
-            const applicantPhone = req.body.phone || req.body.mobile || userObj?.phoneNumber || '';
+            const applicantPhone = req.body.phone || req.body.mobile || req.body.phoneNumber || userObj?.phoneNumber || '';
+            const applicantGender = req.body.gender || userObj?.gender || 'female';
             const adharFrontUrl = req.body.adharFront || req.body.aadhaarFront || '';
             const adharBackUrl = req.body.adharBack || req.body.aadhaarBack || '';
             const selfieWithIdCardUrl = req.body.selfieWithIdCard || req.body.pan || req.body.panCard || '';
+
+            const refCodeInput = String(req.body.referralCode || req.body.agencyCode || '').trim();
+            let inviterDoc: any = null;
+            if (refCodeInput) {
+                inviterDoc = await User.findOne({
+                    $or: [
+                        { referralCode: refCodeInput },
+                        { referralCode: refCodeInput.toUpperCase() },
+                        { specialCode: refCodeInput },
+                        { specialCode: refCodeInput.toUpperCase() },
+                        { employeeCode: refCodeInput },
+                        { employeeCode: refCodeInput.toUpperCase() },
+                    ],
+                }).select('_id userId name email referralCode specialCode employeeCode').lean();
+            } else if ((userObj as any)?.referredBy) {
+                const rb = (userObj as any).referredBy;
+                inviterDoc = await User.findOne(
+                    mongoose.Types.ObjectId.isValid(String(rb))
+                        ? { _id: rb }
+                        : { $or: [{ referralCode: String(rb) }, { specialCode: String(rb) }, { employeeCode: String(rb) }] }
+                ).select('_id userId name email referralCode specialCode employeeCode').lean();
+            }
+            const inviterCode = inviterDoc?.referralCode || inviterDoc?.specialCode || inviterDoc?.employeeCode || refCodeInput;
+            const inviterName = inviterDoc?.name || inviterDoc?.email || '';
+            const invitedByDisplay = inviterName
+                ? (inviterCode && !inviterName.includes(inviterCode) ? `${inviterName} (${inviterCode})` : inviterName)
+                : (refCodeInput ? `Referral: ${refCodeInput}` : 'Direct Mobile App Application');
 
             await RequestModel.create({
                 requestType: 'Host Request',
                 role: 'host',
                 workflowSteps: ['Stage 1: Operator Review', 'Stage 2: Owner Approval'],
                 currentStepIndex: 0,
+                referralCode: inviterCode || '',
+                referralUserId: inviterDoc?._id ? String(inviterDoc._id) : '',
+                referralOwner: inviterName || '',
                 data: {
+                    ...req.body,
                     name: applicantName,
                     email: applicantEmail,
                     phoneNumber: applicantPhone,
@@ -114,23 +147,23 @@ export const applyHost = async (req: AuthRequest, res: Response, next: NextFunct
                         { name: 'Selfie with ID Card', documentType: 'SelfieWithID', url: selfieWithIdCardUrl },
                         { name: 'Host Voice Audition', documentType: 'Voice', url: audioUrl }
                     ].filter(d => Boolean(d.url)),
-                    gender: req.body.gender || userObj?.gender || 'female',
+                    gender: applicantGender,
                     country: req.body.country || userObj?.country?.name || 'India',
                     city: req.body.city || '',
                     address: req.body.address || '',
                     meethiChatId: userObj?.meethiId || userObj?.userId || numericUserId,
                     userId: numericUserId,
-                    invitedBy: req.body.referralCode ? `Referral: ${req.body.referralCode}` : 'Direct Mobile App Application',
+                    invitedBy: invitedByDisplay,
+                    invitedByName: inviterName || invitedByDisplay,
                     hostTypes: parsedHostTypes,
                     hostingTypes: parsedHostTypes,
                     canVoiceCall: false,
                     canVideoCall: false,
                     canRoomHost: parsedHostTypes.includes('room'),
-                    ...req.body
                 },
                 status: RequestStatus.UNDER_REVIEW,
-                createdBy: userObj ? (userObj as any)._id : 'app_host_apply',
-                createdByRole: req.body.referralCode ? 'user' : 'public'
+                createdBy: inviterDoc?._id ? String(inviterDoc._id) : (userObj ? (userObj as any)._id : 'app_host_apply'),
+                createdByRole: inviterDoc || refCodeInput ? 'user' : 'public'
             });
         } catch (reqErr) {
             Logger("applyHostRequestModelSyncError", reqErr);

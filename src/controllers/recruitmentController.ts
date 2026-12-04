@@ -547,6 +547,51 @@ export const getAdminApplications = async (req: Request, res: Response) => {
             RecruitmentApplication.countDocuments(query)
         ]);
 
+        // Enrich missing referrer names so admin request tables always show who invited the applicant
+        const refIds = new Set<string>();
+        const refCodes = new Set<string>();
+        for (const app of applications as any[]) {
+            if (!app?.referrer?.referrerName) {
+                if (app?.referrer?.referrerId) refIds.add(String(app.referrer.referrerId));
+                if (app?.referrer?.code) {
+                    const cleanCode = String(app.referrer.code).trim();
+                    if (cleanCode) {
+                        refCodes.add(cleanCode);
+                        refCodes.add(cleanCode.toUpperCase());
+                    }
+                }
+            }
+        }
+        if (refIds.size > 0 || refCodes.size > 0) {
+            const orConds: any[] = [];
+            if (refIds.size > 0) orConds.push({ _id: { $in: Array.from(refIds) } });
+            if (refCodes.size > 0) {
+                const codes = Array.from(refCodes);
+                orConds.push({ referralCode: { $in: codes } }, { specialCode: { $in: codes } }, { employeeCode: { $in: codes } });
+            }
+            const inviters = await User.find({ $or: orConds }).select('_id name email referralCode specialCode employeeCode').lean();
+            const inviterById = new Map<string, any>();
+            const inviterByCode = new Map<string, any>();
+            for (const inv of inviters as any[]) {
+                inviterById.set(String(inv._id), inv);
+                for (const c of [inv.referralCode, inv.specialCode, inv.employeeCode]) {
+                    if (c) inviterByCode.set(String(c).trim().toUpperCase(), inv);
+                }
+            }
+            for (const app of applications as any[]) {
+                const inv = inviterById.get(String(app?.referrer?.referrerId || '')) || inviterByCode.get(String(app?.referrer?.code || '').trim().toUpperCase());
+                if (inv) {
+                    app.referrer = {
+                        ...(app.referrer || {}),
+                        referrerName: app?.referrer?.referrerName || inv.name || inv.email || 'Referrer',
+                        code: app?.referrer?.code || inv.referralCode || inv.specialCode || inv.employeeCode || '',
+                    };
+                    app.inviterName = app.referrer.referrerName;
+                    app.inviterCode = app.referrer.code;
+                }
+            }
+        }
+
         return sendResponse(res, 200, true, 'Applications retrieved successfully', {
             applications,
             total,
