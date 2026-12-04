@@ -70,9 +70,9 @@ export class GameSessionService {
       await session.save();
     }
 
-    // Look up game info for gameUrl
+    // Look up game info for gameUrl (avoiding redundant 302 hops from /games/ proxy)
     const game = await Game.findOne({ gameId, isActive: true }).lean();
-    const baseGameUrl = `https://api.yaroapp.in/games/${gameId}/`;
+    const baseGameUrl = game?.gameUrl || `https://games.yaroapp.in/${gameId}/`;
 
     // Generate random 32-byte cryptographic ticket
     const ticket = crypto.randomBytes(32).toString('hex');
