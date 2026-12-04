@@ -136,7 +136,7 @@ export class GameController {
       const sessionId = req.params.id;
       const { gameId, amount, betTarget, roundNumber = 1, idempotencyKey } = req.body;
 
-      const validation = GameValidator.validateBetPlacement({ amount, betTarget });
+      const validation = GameValidator.validateBetPlacement({ amount, betTarget, maxBet: 5000000 });
       if (!validation.valid) {
         return sendResponse(res, 400, false, validation.error!);
       }
@@ -153,7 +153,8 @@ export class GameController {
 
       return sendResponse(res, 200, true, 'Bet placed successfully', result);
     } catch (err: any) {
-      const status = err.message?.includes('INSUFFICIENT_DIAMONDS') ? 400 : 500;
+      const msg = String(err?.message || '');
+      const status = (msg.includes('INSUFFICIENT_COINS') || msg.includes('INSUFFICIENT_DIAMONDS')) ? 400 : 500;
       return sendResponse(res, status, false, err.message || 'Failed to place bet');
     }
   }

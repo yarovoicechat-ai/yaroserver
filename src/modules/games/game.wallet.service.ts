@@ -38,6 +38,24 @@ export interface RefundBetParams {
 }
 
 export class GameWalletService {
+  // Per-user sequential lock prevents concurrent Mongo write races during rapid betting
+  private static userLocks = new Map<string, Promise<any>>();
+
+  private static async withUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+    const key = String(userId);
+    const prev = this.userLocks.get(key) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.then(() => undefined, () => undefined);
+    this.userLocks.set(key, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.userLocks.get(key) === tail) {
+        this.userLocks.delete(key);
+      }
+    }
+  }
+
   /**
    * Get user wallet balance safely from DB
    */
@@ -56,7 +74,7 @@ export class GameWalletService {
   }
 
   /**
-   * Atomic debit of bet amount with strict idempotency and balance check
+   * Atomic debit of bet amount with strict idempotency, per-user lock, and zero WriteConflict
    */
   public static async debitBet(params: DebitBetParams): Promise<{
     success: boolean;
@@ -65,78 +83,82 @@ export class GameWalletService {
     alreadyProcessed?: boolean;
   }> {
     const { userId, gameId, sessionId, roundNumber = 1, betTarget, amount } = params;
-    const idempotencyKey = params.idempotencyKey || `bet_${sessionId}_r${roundNumber}_u${userId}_${betTarget}_${amount}`;
+    const idempotencyKey = params.idempotencyKey || `bet_${sessionId}_r${roundNumber}_u${userId}_${betTarget}_${amount}_${Date.now()}`;
 
-    // 1. Check if this exact bet transaction was already processed
-    const existing = await GameTransaction.findOne({ idempotencyKey }).lean();
-    if (existing) {
-      return {
-        success: existing.status === 'COMPLETED',
-        balanceAfter: existing.balanceAfter,
-        transactionId: existing.transactionId,
-        alreadyProcessed: true,
-      };
-    }
-
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
-    try {
-      // 2. Fetch current balance before debit
-      const user = await User.findById(userId).session(session);
-      if (!user) {
-        await session.abortTransaction();
-        throw new Error('User not found');
+    return this.withUserLock(String(userId), async () => {
+      // 1. Check if this exact bet transaction was already processed
+      const existing = await GameTransaction.findOne({ idempotencyKey }).lean();
+      if (existing) {
+        return {
+          success: existing.status === 'COMPLETED',
+          balanceAfter: existing.balanceAfter,
+          transactionId: existing.transactionId,
+          alreadyProcessed: true,
+        };
       }
 
-      const balanceBefore = Number(user.diamonds ?? 0);
-      if (balanceBefore < amount) {
-        await session.abortTransaction();
-        throw new Error(`INSUFFICIENT_COINS: Current balance is ${balanceBefore}, required is ${amount}`);
-      }
-
-      // 3. Atomically decrement user's spending balance (diamonds)
+      // 2. Single-document atomic debit (no multi-doc transaction WriteConflict on rapid taps)
       const updatedUser = await User.findOneAndUpdate(
-        { _id: user._id, diamonds: { $gte: amount } },
+        { _id: userId, diamonds: { $gte: amount } },
         {
           $inc: {
             diamonds: -amount,
-            wealthExp: amount, // count game play towards wealth level progression
+            wealthExp: amount,
           },
         },
-        { session, new: true }
+        { new: true }
       );
 
       if (!updatedUser) {
-        await session.abortTransaction();
-        throw new Error('INSUFFICIENT_COINS: Balance insufficient or concurrently modified');
+        const current = await User.findById(userId).select('diamonds').lean();
+        if (!current) {
+          throw new Error('User not found');
+        }
+        const balanceBefore = Number(current.diamonds ?? 0);
+        throw new Error(`INSUFFICIENT_COINS: Current balance is ${balanceBefore}, required is ${amount}`);
       }
 
       const balanceAfter = Number(updatedUser.diamonds ?? 0);
+      const balanceBefore = balanceAfter + amount;
       const transactionId = uuidv4();
 
-      // 4. Create GameTransaction record
-      const gameTx = new GameTransaction({
-        transactionId,
-        idempotencyKey,
-        sessionId,
-        gameId,
-        userId: user._id,
-        type: 'BET',
-        amount,
-        balanceBefore,
-        balanceAfter,
-        roundNumber,
-        betTarget,
-        status: 'COMPLETED',
-      });
-      await gameTx.save({ session });
-
-      // 5. Also log to CoinsTransaction for app-wide audit & stats
+      // 3. Create GameTransaction record (handle duplicate idempotencyKey gracefully)
       try {
-        const coinTx = new CoinsTransaction({
-          userId: user._id,
-          hostId: user._id,
+        await GameTransaction.create({
+          transactionId,
+          idempotencyKey,
+          sessionId,
+          gameId,
+          userId: updatedUser._id,
+          type: 'BET',
+          amount,
+          balanceBefore,
+          balanceAfter,
+          roundNumber,
+          betTarget,
+          status: 'COMPLETED',
+        });
+      } catch (txErr: any) {
+        if (txErr?.code === 11000) {
+          const dup = await GameTransaction.findOne({ idempotencyKey }).lean();
+          if (dup) {
+            return {
+              success: dup.status === 'COMPLETED',
+              balanceAfter: dup.balanceAfter,
+              transactionId: dup.transactionId,
+              alreadyProcessed: true,
+            };
+          }
+        }
+        // Non-blocking audit log fallback so valid bet still succeeds
+        console.warn('[GameWalletService] GameTransaction log warning:', txErr?.message);
+      }
+
+      // 4. Also log to CoinsTransaction for app-wide audit & stats
+      try {
+        await CoinsTransaction.create({
+          userId: updatedUser._id,
+          hostId: updatedUser._id,
           type: (TransactionType as any).GAME_BET || 'game_bet',
           coinsSpent: amount,
           status: 'completed' as any,
@@ -148,26 +170,16 @@ export class GameWalletService {
             transactionId,
           },
         });
-        await coinTx.save({ session });
       } catch {
         // Non-blocking fallback for spentCoin schema validation differences
       }
-
-      await session.commitTransaction();
 
       return {
         success: true,
         balanceAfter,
         transactionId,
       };
-    } catch (err: any) {
-      if (session.inTransaction()) {
-        await session.abortTransaction();
-      }
-      throw err;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 
   /**
@@ -182,70 +194,71 @@ export class GameWalletService {
     const { userId, gameId, sessionId, roundNumber = 1, betTarget, multiplier, winAmount, metadata = {} } = params;
     const idempotencyKey = params.idempotencyKey || `win_${sessionId}_r${roundNumber}_u${userId}_${winAmount}`;
 
-    // 1. Idempotency check
-    const existing = await GameTransaction.findOne({ idempotencyKey }).lean();
-    if (existing) {
-      return {
-        success: existing.status === 'COMPLETED',
-        balanceAfter: existing.balanceAfter,
-        transactionId: existing.transactionId,
-        alreadyProcessed: true,
-      };
-    }
-
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
-    try {
-      const user = await User.findById(userId).session(session);
-      if (!user) {
-        await session.abortTransaction();
-        throw new Error('User not found');
+    return this.withUserLock(String(userId), async () => {
+      // 1. Idempotency check
+      const existing = await GameTransaction.findOne({ idempotencyKey }).lean();
+      if (existing) {
+        return {
+          success: existing.status === 'COMPLETED',
+          balanceAfter: existing.balanceAfter,
+          transactionId: existing.transactionId,
+          alreadyProcessed: true,
+        };
       }
 
-      const balanceBefore = Number(user.diamonds ?? 0);
-
-      // 2. Atomically increment user's spending balance (diamonds)
+      // 2. Single-document atomic credit
       const updatedUser = await User.findByIdAndUpdate(
-        user._id,
-        {
-          $inc: { diamonds: winAmount },
-        },
-        { session, new: true }
+        userId,
+        { $inc: { diamonds: winAmount } },
+        { new: true }
       );
 
       if (!updatedUser) {
-        await session.abortTransaction();
-        throw new Error('Failed to credit winnings to user account');
+        throw new Error('User not found');
       }
 
       const balanceAfter = Number(updatedUser.diamonds ?? 0);
+      const balanceBefore = Math.max(0, balanceAfter - winAmount);
       const transactionId = uuidv4();
 
       // 3. Record GameTransaction
-      const gameTx = new GameTransaction({
-        transactionId,
-        idempotencyKey,
-        sessionId,
-        gameId,
-        userId: user._id,
-        type: 'WIN',
-        amount: winAmount,
-        balanceBefore,
-        balanceAfter,
-        roundNumber,
-        betTarget,
-        multiplier,
-        metadata,
-        status: 'COMPLETED',
-      });
-      await gameTx.save({ session });
+      try {
+        await GameTransaction.create({
+          transactionId,
+          idempotencyKey,
+          sessionId,
+          gameId,
+          userId: updatedUser._id,
+          type: 'WIN',
+          amount: winAmount,
+          balanceBefore,
+          balanceAfter,
+          roundNumber,
+          betTarget,
+          multiplier,
+          metadata,
+          status: 'COMPLETED',
+        });
+      } catch (txErr: any) {
+        if (txErr?.code === 11000) {
+          const dup = await GameTransaction.findOne({ idempotencyKey }).lean();
+          if (dup) {
+            return {
+              success: dup.status === 'COMPLETED',
+              balanceAfter: dup.balanceAfter,
+              transactionId: dup.transactionId,
+              alreadyProcessed: true,
+            };
+          }
+        }
+        console.warn('[GameWalletService] Win GameTransaction log warning:', txErr?.message);
+      }
 
       // 4. Also log to CoinsTransaction
       try {
-        const coinTx = new CoinsTransaction({
-          userId: user._id,
-          hostId: user._id,
+        await CoinsTransaction.create({
+          userId: updatedUser._id,
+          hostId: updatedUser._id,
           type: (TransactionType as any).GAME_WIN || 'game_win',
           hostEarning: winAmount,
           status: 'completed' as any,
@@ -258,26 +271,16 @@ export class GameWalletService {
             transactionId,
           },
         });
-        await coinTx.save({ session });
       } catch {
         // Non-blocking
       }
-
-      await session.commitTransaction();
 
       return {
         success: true,
         balanceAfter,
         transactionId,
       };
-    } catch (err: any) {
-      if (session.inTransaction()) {
-        await session.abortTransaction();
-      }
-      throw err;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 
   /**
@@ -291,64 +294,54 @@ export class GameWalletService {
     const { userId, gameId, sessionId, roundNumber, amount, reason } = params;
     const idempotencyKey = params.idempotencyKey || `refund_${sessionId}_r${roundNumber}_u${userId}_${amount}`;
 
-    const existing = await GameTransaction.findOne({ idempotencyKey }).lean();
-    if (existing) {
-      return {
-        success: existing.status === 'COMPLETED',
-        balanceAfter: existing.balanceAfter,
-        transactionId: existing.transactionId,
-      };
-    }
+    return this.withUserLock(String(userId), async () => {
+      const existing = await GameTransaction.findOne({ idempotencyKey }).lean();
+      if (existing) {
+        return {
+          success: existing.status === 'COMPLETED',
+          balanceAfter: existing.balanceAfter,
+          transactionId: existing.transactionId,
+        };
+      }
 
-    const session = await mongoose.startSession();
-    session.startTransaction();
+      const updatedUser = await User.findByIdAndUpdate(
+        userId,
+        { $inc: { diamonds: amount } },
+        { new: true }
+      );
 
-    try {
-      const user = await User.findById(userId).session(session);
-      if (!user) {
-        await session.abortTransaction();
+      if (!updatedUser) {
         throw new Error('User not found');
       }
 
-      const balanceBefore = Number(user.diamonds ?? 0);
-      const updatedUser = await User.findByIdAndUpdate(
-        user._id,
-        { $inc: { diamonds: amount } },
-        { session, new: true }
-      );
-
-      const balanceAfter = Number(updatedUser?.diamonds ?? balanceBefore + amount);
+      const balanceAfter = Number(updatedUser.diamonds ?? 0);
+      const balanceBefore = Math.max(0, balanceAfter - amount);
       const transactionId = uuidv4();
 
-      const gameTx = new GameTransaction({
-        transactionId,
-        idempotencyKey,
-        sessionId,
-        gameId,
-        userId: user._id,
-        type: 'REFUND',
-        amount,
-        balanceBefore,
-        balanceAfter,
-        roundNumber,
-        metadata: { reason },
-        status: 'COMPLETED',
-      });
-      await gameTx.save({ session });
+      try {
+        await GameTransaction.create({
+          transactionId,
+          idempotencyKey,
+          sessionId,
+          gameId,
+          userId: updatedUser._id,
+          type: 'REFUND',
+          amount,
+          balanceBefore,
+          balanceAfter,
+          roundNumber,
+          metadata: { reason },
+          status: 'COMPLETED',
+        });
+      } catch (txErr: any) {
+        console.warn('[GameWalletService] Refund GameTransaction log warning:', txErr?.message);
+      }
 
-      await session.commitTransaction();
       return {
         success: true,
         balanceAfter,
         transactionId,
       };
-    } catch (err: any) {
-      if (session.inTransaction()) {
-        await session.abortTransaction();
-      }
-      throw err;
-    } finally {
-      session.endSession();
-    }
+    });
   }
 }
