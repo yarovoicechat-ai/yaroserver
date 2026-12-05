@@ -33,7 +33,7 @@ export class GameSessionService {
     gameId: string;
     roomId: string;
     sessionId?: string;
-  }): Promise<{ ticket: string; sessionId: string; gameUrl: string; expiresAt: number }> {
+  }): Promise<{ ticket: string; sessionId: string; gameUrl: string; expiresAt: number; diamonds: number }> {
     const { userId, gameId, roomId } = params;
 
     const user = await User.findById(userId).select('name nickName avatar image diamonds').lean();
@@ -106,6 +106,7 @@ export class GameSessionService {
       sessionId: session.sessionId,
       gameUrl: baseGameUrl,
       expiresAt,
+      diamonds: ticketData.diamonds,
     };
   }
 

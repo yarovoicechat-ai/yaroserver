@@ -50,6 +50,9 @@ export class GameController {
         ticket: launchInfo.ticket,
         gameUrl: launchInfo.gameUrl,
         expiresAt: launchInfo.expiresAt,
+        balance: launchInfo.diamonds,
+        diamonds: launchInfo.diamonds,
+        coins: launchInfo.diamonds,
       });
     } catch (err: any) {
       return sendResponse(res, 500, false, err.message || 'Failed to create game session');
