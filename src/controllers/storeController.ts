@@ -11,6 +11,7 @@ import { IdentityEntitlement } from '../models/identityEntitlement.model';
 import {
   buildAutoEquipUpdateForAsset,
   applyAutoEquipRoomThemeForUsers,
+  syncUserCosmeticsInActiveVoiceRooms,
   serializeGrantedAssetForNotification,
 } from '../utils/assetEquipHelper';
 import { IdentityEffect } from '../models/identityEffect.model';
@@ -1556,16 +1557,18 @@ export const grantAssetToUser = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 404, false, `User "${userQuery}" not found`);
     }
 
-    // 2. Find asset in StoreItem (by uniqueId, _id, or exact/fuzzy name)
-    const assetSearchConditions: any[] = [
-      { uniqueId: String(assetQuery).trim() },
-      { name: new RegExp(`^${String(assetQuery).trim()}$`, 'i') },
-    ];
-    if (mongoose.Types.ObjectId.isValid(String(assetQuery))) {
-      assetSearchConditions.push({ _id: assetQuery });
+    // 2. Find asset in StoreItem (prefer exact _id -> uniqueId -> exact name match)
+    const trimmedAssetQuery = String(assetQuery).trim();
+    let asset: any = null;
+    if (mongoose.Types.ObjectId.isValid(trimmedAssetQuery)) {
+      asset = await StoreItem.findById(trimmedAssetQuery);
     }
-
-    let asset: any = await StoreItem.findOne({ $or: assetSearchConditions });
+    if (!asset && trimmedAssetQuery) {
+      asset = await StoreItem.findOne({ uniqueId: trimmedAssetQuery });
+    }
+    if (!asset && trimmedAssetQuery) {
+      asset = await StoreItem.findOne({ name: new RegExp(`^${trimmedAssetQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+    }
 
     if (!asset) {
       // Check VipId or EntryEffect
@@ -1635,6 +1638,9 @@ export const grantAssetToUser = async (req: AuthRequest, res: Response) => {
         String(asset._id),
         equipResult.roomThemeAssetPayload
       );
+    }
+    if (Object.keys(equipResult.setFields).length > 0) {
+      void syncUserCosmeticsInActiveVoiceRooms([targetUser.userId, String(targetUser._id)]).catch(() => {});
     }
 
     // Send System Message / Notification with rich grantedAssets metadata
@@ -1820,9 +1826,12 @@ export const buyStoreItem = async (req: any, res: Response) => {
         ...(update.$set || {}),
         equippedFrame: item.name,
         equippedFrameAsset: {
+          id: String(item._id || ''),
+          itemId: String(item._id || ''),
           name: item.name,
           imageUrl: item.imageUrl || (item as any).image || '',
           animationUrl: item.animationUrl || '',
+          previewColor: item.previewColor || '#8B5CF6',
           expiresAt,
         },
       };
@@ -2008,18 +2017,29 @@ export const equipStoreItem = async (req: any, res: Response) => {
       if (!account) return sendResponse(res, 404, false, 'User not found');
 
       const now = Date.now();
-      const ownedItem = (account.storeInventory || []).find((inventoryItem: any) => {
+      const matchingCategory = (inventoryItem: any) => {
+        const itemCat = normalizeStoreCategory(inventoryItem?.category || requestedCategory);
+        return !itemCat || itemCat === requestedCategory;
+      };
+      const activeInventory = (account.storeInventory || []).filter((inventoryItem: any) => {
         const active =
           !inventoryItem.expiresAt ||
           new Date(inventoryItem.expiresAt).getTime() > now;
-        const idMatches =
-          itemId && String(inventoryItem.itemId) === String(itemId);
-        const nameMatches =
-          name &&
-          String(inventoryItem.name || '').toLowerCase() ===
-            String(name).toLowerCase();
-        return active && (idMatches || nameMatches);
+        return active && matchingCategory(inventoryItem);
       });
+      const ownedItem =
+        (itemId
+          ? activeInventory.find((inventoryItem: any) =>
+              String(inventoryItem.itemId || '') === String(itemId) ||
+              String(inventoryItem._id || '') === String(itemId) ||
+              String(inventoryItem.uniqueId || '') === String(itemId)
+            )
+          : null) ||
+        (name
+          ? activeInventory.find((inventoryItem: any) =>
+              String(inventoryItem.name || '').toLowerCase() === String(name).toLowerCase()
+            )
+          : null);
       if (!ownedItem) {
         return sendResponse(res, 403, false, 'This item is not in your active inventory');
       }
@@ -2166,7 +2186,7 @@ export const equipStoreItem = async (req: any, res: Response) => {
     }
 
     const user = await User.findByIdAndUpdate(userId, { $set: update }, { new: true })
-      .select('equippedFrame equippedFrameAsset equippedMicWave equippedChatBubble equippedChatBubbleAsset equippedEntry equippedEntryAsset equippedTassel equippedTasselAsset equippedEntrance equippedEntranceAsset equippedVipId equippedSvipId equippedBadge equippedBadgeAsset equippedBadges equippedTag equippedTagAsset equippedEntryTag equippedRoomTheme equippedVehicle equippedVehicleAsset equippedCustomId equippedProfileBorder equippedProfileBorderAsset');
+      .select('userId equippedFrame equippedFrameAsset equippedMicWave equippedChatBubble equippedChatBubbleAsset equippedEntry equippedEntryAsset equippedTassel equippedTasselAsset equippedEntrance equippedEntranceAsset equippedVipId equippedSvipId equippedBadge equippedBadgeAsset equippedBadges equippedTag equippedTagAsset equippedEntryTag equippedRoomTheme equippedVehicle equippedVehicleAsset equippedCustomId equippedProfileBorder equippedProfileBorderAsset');
 
     if (!user) {
       return sendResponse(res, 404, false, 'User not found');
@@ -2178,6 +2198,10 @@ export const equipStoreItem = async (req: any, res: Response) => {
         roomThemeSync.themeId,
         roomThemeSync.payload
       );
+    }
+
+    if (requestedCategory === 'Frames' || requestedCategory === 'Tag' || requestedCategory === 'Entry' || requestedCategory === 'Chat Bubble') {
+      void syncUserCosmeticsInActiveVoiceRooms([user.userId, String(user._id)]).catch(() => {});
     }
 
     if (uniqueIdActivation) {

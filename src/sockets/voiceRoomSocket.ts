@@ -919,6 +919,71 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         }
       }
 
+      // Refresh cosmetics for any other already-seated users in Redis so rejoiners
+      // never receive stale/missing frames or identities for existing occupants.
+      try {
+        const otherSeatedUsers: any[] = state.seats
+          .map((s) => s.user as any)
+          .filter((u): u is any => Boolean(u && String(u.userId || '') && String(u.userId) !== String(userData.userId)));
+        if (otherSeatedUsers.length > 0) {
+          const seatNumericIds = otherSeatedUsers
+            .map((u: any) => Number(u.userId))
+            .filter((n) => !isNaN(n) && n > 0);
+          const seatObjectIds = otherSeatedUsers
+            .map((u: any) => String(u?._id || u?.id || ''))
+            .filter((id) => Types.ObjectId.isValid(id));
+          const seatQuery: any[] = [];
+          if (seatNumericIds.length) seatQuery.push({ userId: { $in: seatNumericIds } });
+          if (seatObjectIds.length) seatQuery.push({ _id: { $in: seatObjectIds } });
+          if (seatQuery.length) {
+            const dbSeatUsers: any[] = await User.find({ $or: seatQuery })
+              .select(
+                "userId name image avatar gender level wealthLevel role isSvip svipLevel equippedTag equippedTagAsset equippedCustomId customDisplayId uniqueId storeInventory equippedVehicle equippedVehicleAsset equippedFrame equippedFrameAsset frameId equippedAvatarFrame equippedEntry equippedEntryAsset equippedEntryEffect equippedEntryTag equippedEntrance equippedEntranceAsset equippedTassel equippedTasselAsset equippedBadge equippedBadges equippedChatBubble equippedChatBubbleAsset equippedVipId equippedSvipId equippedVipExpiresAt equippedSvipExpiresAt"
+              )
+              .lean();
+            const freshById = new Map<string, any>();
+            await Promise.all(
+              dbSeatUsers.map(async (du) => {
+                const [idRes, vipExp] = await Promise.all([
+                  IdentityResolverService.resolveEffectiveIdentity(du),
+                  VipService.resolveVipExperience(du),
+                ]);
+                const fresh = {
+                  name: du.name || undefined,
+                  avatar: du.image || du.avatar || undefined,
+                  image: du.image || du.avatar || undefined,
+                  effectiveIdentity: idRes,
+                  nameEffect: idRes?.nameEffect || null,
+                  ...roomUserCosmetics(du, idRes, vipExp),
+                  equippedTag: du.equippedTag || null,
+                  equippedTagAsset: du.equippedTagAsset || null,
+                  equippedChatBubble: du.equippedChatBubble || null,
+                  equippedChatBubbleAsset: du.equippedChatBubbleAsset || null,
+                  equippedVipId: du.equippedVipId || null,
+                  equippedSvipId: du.equippedSvipId || null,
+                  isSvip: Boolean(du.isSvip || du.equippedSvipId || vipExp?.isSvip),
+                  svipLevel: du.svipLevel || (du.isSvip ? 1 : null),
+                };
+                if (du.userId) freshById.set(String(du.userId), fresh);
+                if (du._id) freshById.set(String(du._id), fresh);
+              })
+            );
+            state.seats = state.seats.map((seat) => {
+              const sUser = seat.user as any;
+              if (!sUser || String(sUser.userId || '') === String(userData.userId)) return seat;
+              const patch = freshById.get(String(sUser.userId || '')) || freshById.get(String(sUser._id || sUser.id || ''));
+              if (!patch) return seat;
+              return { ...seat, user: { ...sUser, ...patch } };
+            });
+            if (state.seats[0]?.user) {
+              state.hostUser = state.seats[0].user;
+            }
+          }
+        }
+      } catch (hydrateErr) {
+        console.warn("[VoiceRoom] Seat cosmetic hydration warning:", hydrateErr);
+      }
+
       if (!state.onlineUsers) state.onlineUsers = {};
       if (!Array.isArray(state.admins)) state.admins = [];
       if (!Array.isArray(state.bannedChatUsers)) state.bannedChatUsers = [];

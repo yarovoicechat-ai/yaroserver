@@ -18,6 +18,7 @@ import {
 import {
   buildAutoEquipUpdateForAsset,
   applyAutoEquipRoomThemeForUsers,
+  syncUserCosmeticsInActiveVoiceRooms,
   serializeGrantedAssetForNotification,
 } from '../utils/assetEquipHelper';
 
@@ -606,6 +607,9 @@ export const sendBulkAssets = async (req: AuthRequest, res: Response) => {
         assetsGranted += modifiedUsers * resolvedAssets.length;
         for (const themeSync of autoEquipThemesToSync) {
           await applyAutoEquipRoomThemeForUsers(ids, themeSync.themeId, themeSync.payload);
+        }
+        if (Object.keys(setFields).length > 0) {
+          void syncUserCosmeticsInActiveVoiceRooms(ids).catch(() => {});
         }
       } catch (err: any) {
         console.error('Bulk asset User.updateMany batch error:', err?.message || err);

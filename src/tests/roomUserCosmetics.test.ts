@@ -12,6 +12,7 @@ test('other room members receive resolved VIP frame and entry, not just the owne
 test('explicit equipped assets retain priority and empty memberships do not create assets', () => {
   const frame = { animationUrl: '/uploads/custom.svga' };
   assert.equal(roomUserCosmetics({ equippedFrameAsset: frame }, { avatarFrame: '/default.svga' }).equippedFrameAsset, frame);
+  assert.equal(roomUserCosmetics({ equippedFrameAsset: {}, equippedFrame: '/fallback.png' }, {}).equippedFrameAsset, '/fallback.png');
   assert.equal(roomUserCosmetics({}, {}).equippedFrameAsset, null);
   assert.equal(roomUserCosmetics({}, {}).equippedEntryAsset, null);
 });

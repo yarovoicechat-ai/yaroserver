@@ -11,6 +11,7 @@ import { createNotification } from './notificationController';
 import {
   buildAutoEquipUpdateForAsset,
   applyAutoEquipRoomThemeForUsers,
+  syncUserCosmeticsInActiveVoiceRooms,
   serializeGrantedAssetForNotification,
 } from '../utils/assetEquipHelper';
 
@@ -483,6 +484,9 @@ export const grantAssetWithQuota = async (req: AuthRequest, res: Response) => {
 
     for (const themeSync of autoEquipThemesToSync) {
       await applyAutoEquipRoomThemeForUsers([targetUser._id], themeSync.themeId, themeSync.payload);
+    }
+    if (successfulGrants.some((g) => g.autoEquip)) {
+      void syncUserCosmeticsInActiveVoiceRooms([targetUser.userId, String(targetUser._id)]).catch(() => {});
     }
 
     // 3. Notify Recipient User with full category + preview metadata
