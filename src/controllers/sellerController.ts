@@ -347,6 +347,20 @@ export const rechargeUserBySeller = async (req: AuthRequest, res: Response) => {
         // Award 2 Diamonds to referrer if referee is recharging via seller
         void evaluateReferralRechargeReward(targetUser._id, customerAmount);
 
+        Promise.all([import('../sockets'), User.findById(targetUser._id).select('diamonds userId').lean()])
+          .then(([{ getIO, getUserRoom }, latestUser]) => {
+            const io = getIO?.();
+            if (io && latestUser) {
+              const bal = Number((latestUser as any).diamonds ?? 0);
+              const payload = { diamonds: bal, coins: bal, updatedAt: Date.now() };
+              io.to(getUserRoom(String(targetUser._id))).emit('balanceUpdated', payload);
+              if ((latestUser as any).userId) {
+                io.to(getUserRoom(String((latestUser as any).userId))).emit('balanceUpdated', payload);
+              }
+            }
+          })
+          .catch(() => {});
+
         return sendResponse(res, 200, true, `Successfully credited ${numDiamonds.toLocaleString()} Coins to ${targetUser.name}`, {
             receipt: result,
             sellerBalance: result.sellerRemainingStock,

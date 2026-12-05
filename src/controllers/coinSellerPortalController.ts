@@ -631,6 +631,22 @@ export const transferOfflineCoins = async (req: AuthRequest, res: Response) => {
       { transactionId: txId, amount: numAmount, senderUserId: sellerDoc.userId }
     ).catch(() => {});
 
+    if (!targetIsSeller) {
+      Promise.all([import('../sockets'), User.findById(target._id).select('diamonds userId').lean()])
+        .then(([{ getIO, getUserRoom }, latestTarget]) => {
+          const io = getIO?.();
+          if (io && latestTarget) {
+            const bal = Number((latestTarget as any).diamonds ?? 0);
+            const payload = { diamonds: bal, coins: bal, updatedAt: Date.now() };
+            io.to(getUserRoom(String(target._id))).emit('balanceUpdated', payload);
+            if ((latestTarget as any).userId) {
+              io.to(getUserRoom(String((latestTarget as any).userId))).emit('balanceUpdated', payload);
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
     return sendResponse(
       res,
       200,

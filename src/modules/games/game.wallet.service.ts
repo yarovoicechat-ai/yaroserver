@@ -41,6 +41,20 @@ export class GameWalletService {
   // Per-user sequential lock prevents concurrent Mongo write races during rapid betting
   private static userLocks = new Map<string, Promise<any>>();
 
+  private static emitBalanceUpdated(userObjectId: any, numericUserId: any, diamonds: number) {
+    import('../../sockets')
+      .then(({ getIO, getUserRoom }) => {
+        try {
+          const io = getIO();
+          if (!io) return;
+          const payload = { diamonds, coins: diamonds, updatedAt: Date.now() };
+          if (userObjectId) io.to(getUserRoom(String(userObjectId))).emit('balanceUpdated', payload);
+          if (numericUserId) io.to(getUserRoom(String(numericUserId))).emit('balanceUpdated', payload);
+        } catch (_) {}
+      })
+      .catch(() => {});
+  }
+
   private static async withUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
     const key = String(userId);
     const prev = this.userLocks.get(key) || Promise.resolve();
@@ -174,6 +188,8 @@ export class GameWalletService {
         // Non-blocking fallback for spentCoin schema validation differences
       }
 
+      this.emitBalanceUpdated(updatedUser._id, updatedUser.userId, balanceAfter);
+
       return {
         success: true,
         balanceAfter,
@@ -275,6 +291,8 @@ export class GameWalletService {
         // Non-blocking
       }
 
+      this.emitBalanceUpdated(updatedUser._id, updatedUser.userId, balanceAfter);
+
       return {
         success: true,
         balanceAfter,
@@ -336,6 +354,8 @@ export class GameWalletService {
       } catch (txErr: any) {
         console.warn('[GameWalletService] Refund GameTransaction log warning:', txErr?.message);
       }
+
+      this.emitBalanceUpdated(updatedUser._id, updatedUser.userId, balanceAfter);
 
       return {
         success: true,

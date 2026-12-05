@@ -252,6 +252,21 @@ export const adjustWalletBalance = async (req: AuthRequest, res: Response) => {
             });
         }
 
+        import('../sockets')
+          .then(({ getIO, getUserRoom }) => {
+            const io = getIO?.();
+            if (!io) return;
+            const payload = {
+              diamonds: updatedUser.diamonds,
+              coins: updatedUser.diamonds,
+              beans: updatedUser.coins,
+              updatedAt: Date.now(),
+            };
+            io.to(getUserRoom(String(updatedUser._id))).emit('balanceUpdated', payload);
+            if (updatedUser.userId) io.to(getUserRoom(String(updatedUser.userId))).emit('balanceUpdated', payload);
+          })
+          .catch(() => {});
+
         return sendResponse(res, 200, true, 'Wallet balance adjusted successfully', {
             userId: updatedUser.userId,
             coins: updatedUser.diamonds,
