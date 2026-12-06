@@ -63,6 +63,7 @@ const userSchema = new Schema<UserInterface>(
     diamonds: { type: Number, default: 5, min: 0 },
     sellerCoins: { type: Number, default: 0, min: 0 },
     isCoinSeller: { type: Boolean, default: false, index: true },
+    roomLockExpiresAt: { type: Date, default: null, index: true },
     image: { type: String, default: "" },
     createdBy: { type: Schema.Types.ObjectId, ref: "User" },
     isDeleted: { type: Boolean, default: false },

@@ -72,6 +72,7 @@ export interface UserInterface extends Document {
   isSvip?: boolean;
   svipLevel?: number;
   ownedSvipIds?: string[];
+  roomLockExpiresAt?: Date | null;
   equippedChatBubble?: string | null;
   equippedChatBubbleAsset?: any;
   equippedMicWave?: string | null;

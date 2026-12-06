@@ -2085,8 +2085,24 @@ export const buildFullUserProfileData = async (userDocOrLean: any, requesterId?:
   const resolvedCharmLevel = user.charmLevel || (user.receivedDiamonds ? Math.min(50, Math.floor(Math.sqrt(user.receivedDiamonds / 1000)) + 1) : 1);
   const resolvedRoleBadge = user.roleBadge || (user.role === 'admin' ? 'Official Admin' : user.role === 'owner' ? 'Platform Owner' : user.isOfficial ? 'Official' : '');
 
+  const nowMs = Date.now();
+  let activeLockExpMs = user.roomLockExpiresAt ? new Date(user.roomLockExpiresAt).getTime() : 0;
+  if (Array.isArray(user.storeInventory)) {
+    user.storeInventory.forEach((inv: any) => {
+      const cat = String(inv?.category || '').trim().toLowerCase();
+      if (cat === 'room lock' || cat === 'room_lock') {
+        const expMs = inv?.expiresAt ? new Date(inv.expiresAt).getTime() : 0;
+        if (expMs > activeLockExpMs) activeLockExpMs = expMs;
+      }
+    });
+  }
+  const hasRoomLock = activeLockExpMs > nowMs;
+  const resolvedRoomLockExpiresAt = hasRoomLock ? new Date(activeLockExpMs) : null;
+
   return {
     ...user,
+    roomLockExpiresAt: resolvedRoomLockExpiresAt,
+    hasRoomLock,
     isFollowing,
     displayId: effective?.displayId || resolvedCustomId || String(user.userId),
     customDisplayId: resolvedCustomId,

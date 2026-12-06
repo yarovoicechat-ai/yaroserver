@@ -75,3 +75,122 @@ export const removeFromQueueController = handle(async req => {
   const videoId = String(req.params.videoId || '');
   return removeFromQueue(roomId, videoId, req.user);
 });
+
+/**
+ * GET /api/youtube/embed-player
+ * Serves a clean HTTPS wrapper page with explicit Origin + Referrer-Policy headers
+ * so YouTube IFrame API plays smoothly inside Android WebView without Error 153.
+ */
+export const renderYouTubeEmbedPlayer = (req: AuthRequest, res: Response) => {
+  const rawVideoId = String(req.query?.videoId || '').trim();
+  const safeVideoId = /^[\w-]{6,20}$/.test(rawVideoId) ? rawVideoId : '';
+  const startSec = Math.max(0, Math.floor(Number(req.query?.start || 0) || 0));
+  const autoplay = String(req.query?.autoplay ?? '1') === '0' ? 0 : 1;
+  const hostOrigin = `${req.protocol || 'https'}://${req.get('host') || 'api.yaroapp.in'}`;
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Cache-Control', 'no-store');
+
+  return res.status(200).send(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; background: #000; }
+    html, body, #player { width: 100%; height: 100%; overflow: hidden; background: #000; }
+  </style>
+</head>
+<body>
+  <div id="player"></div>
+  <script>
+    var videoId = ${JSON.stringify(safeVideoId)};
+    var startSec = ${startSec};
+    var autoplayFlag = ${autoplay};
+    var embedOrigin = ${JSON.stringify(hostOrigin)};
+    var player = null;
+    function postToApp(obj) {
+      try {
+        if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+          window.ReactNativeWebView.postMessage(JSON.stringify(obj));
+        }
+      } catch (e) {}
+    }
+    var tag = document.createElement('script');
+    tag.src = 'https://www.youtube.com/iframe_api';
+    tag.onerror = function() { postToApp({ event: 'onError', code: 5 }); };
+    var first = document.getElementsByTagName('script')[0];
+    first.parentNode.insertBefore(tag, first);
+
+    function onYouTubeIframeAPIReady() {
+      if (!videoId) {
+        postToApp({ event: 'onError', code: 2 });
+        return;
+      }
+      try {
+        player = new YT.Player('player', {
+          width: '100%',
+          height: '100%',
+          videoId: videoId,
+          playerVars: {
+            autoplay: autoplayFlag,
+            controls: 1,
+            fs: 1,
+            rel: 0,
+            playsinline: 1,
+            enablejsapi: 1,
+            modestbranding: 1,
+            iv_load_policy: 3,
+            start: startSec,
+            origin: embedOrigin,
+            widget_referrer: embedOrigin
+          },
+          events: {
+            onReady: function(event) {
+              postToApp({ event: 'onReady', duration: player.getDuration ? player.getDuration() : 0 });
+              try {
+                if (startSec > 0 && player.seekTo) player.seekTo(startSec, true);
+                if (autoplayFlag === 1 && player.playVideo) player.playVideo();
+              } catch (e) {}
+            },
+            onStateChange: function(event) {
+              var currentVid = '';
+              try {
+                var u = player.getVideoUrl ? player.getVideoUrl() : '';
+                var m = u && u.match(/v=([\\w-]{11})/);
+                if (m && m[1]) currentVid = m[1];
+              } catch (e) {}
+              postToApp({
+                event: 'onStateChange',
+                data: event.data,
+                currentTime: player && player.getCurrentTime ? player.getCurrentTime() : 0,
+                videoId: currentVid
+              });
+            },
+            onError: function(event) {
+              postToApp({ event: 'onError', code: event.data });
+            }
+          }
+        });
+      } catch (err) {
+        postToApp({ event: 'onError', code: 5 });
+      }
+    }
+
+    setInterval(function() {
+      if (player && player.getCurrentTime) {
+        try {
+          postToApp({
+            event: 'onCurrentTime',
+            currentTime: player.getCurrentTime(),
+            duration: player.getDuration ? player.getDuration() : 0
+          });
+        } catch (e) {}
+      }
+    }, 1000);
+  </script>
+</body>
+</html>`);
+};

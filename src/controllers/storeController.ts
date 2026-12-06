@@ -36,7 +36,16 @@ const uniqueDisplayIdLength = (metadata: any, displayId: string) =>
 const isValidUniqueDisplayId = (displayId: string, length: number) =>
   /^[A-Z0-9]{3,12}$/.test(displayId) && Number.isInteger(length) && length === displayId.length;
 
-const buildDefaultPriceOptions = (price: number) => {
+const ROOM_LOCK_DURATIONS = [7, 15, 30] as const;
+
+const buildDefaultPriceOptions = (price: number, category?: string) => {
+  if (category === 'Room Lock') {
+    return [
+      { days: 7, diamonds: 10000 },
+      { days: 15, diamonds: 20000 },
+      { days: 30, diamonds: 40000 },
+    ];
+  }
   const base = Math.max(0, Number(price) || 0);
   const ratios: Record<number, number> = { 3: 0.15, 7: 0.3, 15: 0.55, 30: 1 };
   return STORE_DURATIONS.map((days) => ({
@@ -45,10 +54,11 @@ const buildDefaultPriceOptions = (price: number) => {
   }));
 };
 
-const normalizePriceOptions = (value: any, fallbackPrice: number) => {
+const normalizePriceOptions = (value: any, fallbackPrice: number, category?: string) => {
   const supplied = Array.isArray(value) ? value : [];
-  const defaults = buildDefaultPriceOptions(fallbackPrice);
-  return STORE_DURATIONS.map((days) => {
+  const defaults = buildDefaultPriceOptions(fallbackPrice, category);
+  const allowedDurations = category === 'Room Lock' ? ROOM_LOCK_DURATIONS : STORE_DURATIONS;
+  return allowedDurations.map((days) => {
     const match = supplied.find((option: any) => Number(option?.days) === days);
     const diamonds = match ? Number(match.diamonds) : defaults.find((option) => option.days === days)?.diamonds;
     return { days, diamonds: Math.max(0, Number(diamonds) || 0) };
@@ -102,7 +112,7 @@ const serializeStoreItem = (item: any) => {
     uniqueId: plain?.uniqueId || metadata.uniqueId || String(plain?._id || '').slice(-6).toUpperCase(),
     audience: plain?.audience || 'general',
     isStaffOnly: Boolean(plain?.isStaffOnly || plain?.audience === 'employee'),
-    priceOptions: normalizePriceOptions(plain?.priceOptions, plain?.price),
+    priceOptions: normalizePriceOptions(plain?.priceOptions, plain?.price, plain?.category),
     number: metadata.number,
     digits: metadata.digits,
     tag: metadata.tag || plain?.badgeText,
@@ -123,6 +133,7 @@ export const normalizeStoreCategory = (value: string = '') => {
   if (['seat skin', 'seat skins'].includes(category)) return 'Seat Skin';
   if (['badge', 'badges'].includes(category)) return 'Badge';
   if (['tag', 'tags'].includes(category)) return 'Tag';
+  if (['room lock', 'room_lock', 'roomlock'].includes(category)) return 'Room Lock';
   return value.trim();
 };
 
@@ -762,6 +773,31 @@ export const getStoreItems = async (req: Request & { user?: { role?: string } },
     // StoreItem is the source of truth for app catalog pricing. Level records
     // describe progression and must not create fixed-price store listings.
 
+    // Ensure default Room Lock Store pass (7/15/30 days @ 10k base) exists if not yet created in DB
+    const hasRoomLockItem = await StoreItem.exists({ category: 'Room Lock' });
+    if (!hasRoomLockItem) {
+      await StoreItem.create({
+        uniqueId: 'ROOMLOCK01',
+        name: 'Room Lock',
+        category: 'Room Lock',
+        price: 40000,
+        priceOptions: [
+          { days: 7, diamonds: 10000 },
+          { days: 15, diamonds: 20000 },
+          { days: 30, diamonds: 40000 },
+        ],
+        validity: '30 Days',
+        badgeText: 'LOCK PASS',
+        previewColor: '#F59E0B',
+        bgColors: ['#78350F', '#B45309', '#F59E0B'],
+        icon: 'shield-lock',
+        desc: 'Lock your Voice Room with a 4-digit PIN pass (7, 15, or 30 Days). Automatically expires after validity.',
+        metadata: { tag: 'Room Privilege', durations: [7, 15, 30] },
+        sortOrder: 1,
+        isActive: true,
+      }).catch(() => {});
+    }
+
     const filter: any = {};
     if (!canIncludeStaff) {
       filter.$and = [...(filter.$and || []), { $nor: [{ isStaffOnly: true }, { audience: 'employee' }] }];
@@ -1063,8 +1099,7 @@ export const createStoreItem = async (req: Request, res: Response) => {
     }
 
     // Normalize category
-    if (category === 'Frame') category = 'Frames';
-    if (category === 'Entry Effect' || category === 'Entry Effects') category = 'Entry';
+    category = normalizeStoreCategory(category) || category;
 
     if (category === 'Unique ID') {
       const uniqueMetadata = metadata && typeof metadata === 'object' ? metadata : {};
@@ -1459,6 +1494,31 @@ export const getAssetCatalogAdmin = async (req: Request, res: Response) => {
   try {
     await backfillStoreItemUniqueIds();
     const { category, audience, search } = req.query;
+    // Ensure default Room Lock Store pass (7/15/30 days @ 10k base) exists if not yet created in DB
+    const hasRoomLockItem = await StoreItem.exists({ category: 'Room Lock' });
+    if (!hasRoomLockItem) {
+      await StoreItem.create({
+        uniqueId: 'ROOMLOCK01',
+        name: 'Room Lock',
+        category: 'Room Lock',
+        price: 40000,
+        priceOptions: [
+          { days: 7, diamonds: 10000 },
+          { days: 15, diamonds: 20000 },
+          { days: 30, diamonds: 40000 },
+        ],
+        validity: '30 Days',
+        badgeText: 'LOCK PASS',
+        previewColor: '#F59E0B',
+        bgColors: ['#78350F', '#B45309', '#F59E0B'],
+        icon: 'shield-lock',
+        desc: 'Lock your Voice Room with a 4-digit PIN pass (7, 15, or 30 Days). Automatically expires after validity.',
+        metadata: { tag: 'Room Privilege', durations: [7, 15, 30] },
+        sortOrder: 1,
+        isActive: true,
+      }).catch(() => {});
+    }
+
     const filter: any = {};
     if (category && category !== 'All') {
       filter.category = category;
@@ -1768,7 +1828,7 @@ export const buyStoreItem = async (req: any, res: Response) => {
       return sendResponse(res, 400, false, 'Duration must be 3, 7, 15, or 30 days');
     }
 
-    const user = await User.findById(userId).select('diamonds');
+    const user = await User.findById(userId).select('diamonds roomLockExpiresAt');
     if (!user) {
       return sendResponse(res, 404, false, 'User not found');
     }
@@ -1777,6 +1837,9 @@ export const buyStoreItem = async (req: any, res: Response) => {
     if (!item) {
       return sendResponse(res, 404, false, 'Store item is unavailable');
     }
+    if (item.category === 'Room Lock' && !ROOM_LOCK_DURATIONS.includes(durationDays as any)) {
+      return sendResponse(res, 400, false, 'Room Lock duration must be 7, 15, or 30 days');
+    }
     if (item.isStaffOnly || item.audience === 'employee') {
       return sendResponse(res, 403, false, 'This frame is reserved for staff and cannot be purchased from the store');
     }
@@ -1784,7 +1847,7 @@ export const buyStoreItem = async (req: any, res: Response) => {
       return sendResponse(res, 403, false, 'This Unique ID is reserved for its Level or Event reward');
     }
 
-    const selectedOption = normalizePriceOptions(item.priceOptions, item.price)
+    const selectedOption = normalizePriceOptions(item.priceOptions, item.price, item.category)
       .find((option) => option.days === durationDays);
     const costInDiamonds = selectedOption?.diamonds ?? item.price;
     const userDiamonds = user.diamonds || 0;
@@ -1795,14 +1858,21 @@ export const buyStoreItem = async (req: any, res: Response) => {
 
     const purchasedAt = new Date();
     const isUniqueIdItem = item.category === 'Unique ID';
+    const isRoomLockItem = item.category === 'Room Lock';
     const isPermanent =
-      isUniqueIdItem ||
-      item.metadata?.isFree === true ||
-      Number(costInDiamonds || 0) === 0 ||
-      String(item.validity || '').toLowerCase() === 'permanent';
+      !isRoomLockItem && (
+        isUniqueIdItem ||
+        item.metadata?.isFree === true ||
+        Number(costInDiamonds || 0) === 0 ||
+        String(item.validity || '').toLowerCase() === 'permanent'
+      );
+    const lockStackBase =
+      isRoomLockItem && (user as any).roomLockExpiresAt && new Date((user as any).roomLockExpiresAt).getTime() > purchasedAt.getTime()
+        ? new Date((user as any).roomLockExpiresAt)
+        : purchasedAt;
     const expiresAt = isPermanent
       ? null
-      : new Date(purchasedAt.getTime() + durationDays * 24 * 60 * 60 * 1000);
+      : new Date((isRoomLockItem ? lockStackBase : purchasedAt).getTime() + durationDays * 24 * 60 * 60 * 1000);
     const update: any = {
       $inc: { diamonds: -costInDiamonds },
       $push: {
@@ -1908,14 +1978,29 @@ export const buyStoreItem = async (req: any, res: Response) => {
       };
     }
 
+    if (isRoomLockItem && expiresAt) {
+      update.$set = {
+        ...(update.$set || {}),
+        roomLockExpiresAt: expiresAt,
+      };
+    }
+
     const updatedUser = await User.findOneAndUpdate(
       { _id: userId, diamonds: { $gte: costInDiamonds } },
       update,
       { new: true }
-    ).select('diamonds storeInventory');
+    ).select('diamonds storeInventory roomLockExpiresAt');
 
     if (!updatedUser) {
       return sendResponse(res, 409, false, 'Wallet changed. Please refresh and try again.');
+    }
+
+    if (isRoomLockItem && expiresAt) {
+      const { Room } = await import('../models/room.model');
+      await Room.updateMany(
+        { ownerId: userId, isLocked: true },
+        { $set: { lockExpiresAt: expiresAt } }
+      ).catch(() => {});
     }
 
     item.salesCount = (item.salesCount || 0) + 1;

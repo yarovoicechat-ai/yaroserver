@@ -26,7 +26,8 @@ export type StoreCategory =
   | 'VIP'
   | 'King of Kings'
   | 'Badge'
-  | 'Tag';
+  | 'Tag'
+  | 'Room Lock';
 
 export interface IStorePriceOption {
   days: 3 | 7 | 15 | 30;
@@ -98,6 +99,7 @@ const StoreItemSchema = new Schema<IStoreItem>(
         'King of Kings',
         'Badge',
         'Tag',
+        'Room Lock',
       ],
       index: true,
     },

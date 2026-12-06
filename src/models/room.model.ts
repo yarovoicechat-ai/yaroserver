@@ -13,6 +13,7 @@ export interface IRoom extends Document {
     seatCount?: number;
     mode?: string;
     pinHash?: string;
+    lockExpiresAt?: Date | null;
     isActive: boolean;
     isPinned?: boolean;
     pinnedOrder?: number;
@@ -58,6 +59,7 @@ const RoomSchema = new Schema<IRoom>({
     seatCount: { type: Number, default: 8 },
     mode: { type: String, default: 'Public' },
     pinHash: { type: String, select: false },
+    lockExpiresAt: { type: Date, default: null, index: true },
     isActive: { type: Boolean, default: true },
     isPinned: { type: Boolean, default: false },
     pinnedOrder: { type: Number, default: 0 },

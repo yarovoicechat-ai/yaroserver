@@ -66,6 +66,7 @@ const SystemConfigSchema = new Schema<ISystemConfig>(
         'Profile Entry',
         'VIP',
         'King of Kings',
+        'Room Lock',
       ],
     },
     maintenanceMode: { type: Boolean, default: false },

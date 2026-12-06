@@ -30,6 +30,12 @@ export const startStaleHostCleanupJob = () => {
             if (result.modifiedCount > 0) {
                 console.log(`🧹 [HOST_CLEANUP] Deactivated ${result.modifiedCount} hosts due to 2 hours of app inactivity.`);
             }
+
+            const { sweepExpiredRoomLocks } = await import('../controllers/voiceClubController');
+            const unlockedRooms = await sweepExpiredRoomLocks();
+            if (unlockedRooms > 0) {
+                console.log(`🔓 [ROOM_LOCK_SWEEP] Auto-unlocked ${unlockedRooms} room(s) whose Room Lock pass expired.`);
+            }
         } catch (error) {
             console.error('Stale Host Cleanup Error:', error);
         }

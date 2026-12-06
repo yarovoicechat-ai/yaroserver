@@ -429,15 +429,29 @@ export async function checkPermission(room: any, user: any) {
   if (authUserId && mongoose.Types.ObjectId.isValid(authUserId)) userLookup.push({ _id: authUserId });
   if (numericUserId) userLookup.push({ userId: numericUserId });
 
-  const userDoc = userLookup.length > 0 ? await User.findOne({ $or: userLookup }).select('hasVideoAccess canWatchTogether isBlocked isDeleted role').lean() : null;
+  const userDoc = userLookup.length > 0 ? await User.findOne({ $or: userLookup }).select('hasVideoAccess canWatchTogether isBlocked isDeleted role isGlobalRoomManager officialPowers').lean() : null;
 
   if (!userDoc || userDoc.isBlocked || userDoc.isDeleted) {
     throw new RoomWatchError('User account not found or blocked', 403);
   }
 
-  const hasVideoPermission = Boolean(userDoc.hasVideoAccess || (userDoc as any).canWatchTogether);
+  const roomOwnerId = String((room?.ownerId as any)?._id || room?.ownerId || '').trim();
+  const roomHostNumId = String((room?.ownerId as any)?.userId || room?.hostId || '').trim();
+  const isRoomOwner = Boolean(
+    (authUserId && roomOwnerId && authUserId === roomOwnerId) ||
+    (numericUserId && roomHostNumId && numericUserId === roomHostNumId) ||
+    (numericUserId && room?.channelName && String(room.channelName).replace(/^room_/, '') === numericUserId)
+  );
+  const roleStr = String(userDoc.role || '').toLowerCase();
+  const isAdminOrManager = Boolean(
+    ['owner', 'admin', 'superadmin', 'super_admin', 'operator'].includes(roleStr) ||
+    (userDoc as any).isGlobalRoomManager ||
+    (userDoc as any).officialPowers?.isGlobalRoomManager
+  );
+
+  const hasVideoPermission = Boolean(userDoc.hasVideoAccess || (userDoc as any).canWatchTogether || isRoomOwner || isAdminOrManager);
   if (!hasVideoPermission) {
-    throw new RoomWatchError('Video Access Denied: You do not have permission to control or play videos. Please request permission from Admin Panel.', 403);
+    throw new RoomWatchError('Video Access Denied: Only room hosts or authorized video users can control videos.', 403);
   }
 
   return { hasVideoAccess: true };
@@ -488,9 +502,12 @@ export async function getWatchSession(roomId: string): Promise<any> {
 async function broadcastWatchEvent(roomId: string, eventName: string, payload: any) {
   const io = getIOOptional();
   const canonical = normalizeWatchRoomId(roomId);
+  const cleanId = canonical.replace(/^room_/, '');
   if (io) {
+    io.to(`voice_room_channel:${cleanId}`).emit(eventName, payload);
+    io.to(`room:${cleanId}`).emit(eventName, payload);
+    io.to(`voice_room_channel:${canonical}`).emit(eventName, payload);
     io.to(canonical).emit(eventName, payload);
-    io.to(`room_${canonical.replace(/^room_/, '')}`).emit(eventName, payload);
   }
   try {
     await redis.publish('room_watch_events', JSON.stringify({ roomId: canonical, eventName, payload }));

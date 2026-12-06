@@ -93,6 +93,114 @@ const normalizeRoomId = (id: string): string => {
   return clean;
 };
 
+const extractActiveRoomLockExpiry = (userDoc: any, nowMs = Date.now()): Date | null => {
+  if (!userDoc) return null;
+  let maxExpMs = userDoc.roomLockExpiresAt ? new Date(userDoc.roomLockExpiresAt).getTime() : 0;
+  if (Array.isArray(userDoc.storeInventory)) {
+    userDoc.storeInventory.forEach((inv: any) => {
+      const cat = String(inv?.category || '').trim().toLowerCase();
+      if (cat === 'room lock' || cat === 'room_lock') {
+        const expMs = inv?.expiresAt ? new Date(inv.expiresAt).getTime() : 0;
+        if (expMs > maxExpMs) maxExpMs = expMs;
+      }
+    });
+  }
+  return maxExpMs > nowMs ? new Date(maxExpMs) : null;
+};
+
+const getUserActiveRoomLock = async (authUserId: string, powers?: any): Promise<{ allowed: boolean; expiresAt: Date | null; isManager: boolean }> => {
+  if (powers?.isGlobalRoomManager) {
+    return { allowed: true, expiresAt: null, isManager: true };
+  }
+  if (!authUserId) return { allowed: false, expiresAt: null, isManager: false };
+  const userLookup: any[] = [];
+  if (mongoose.Types.ObjectId.isValid(authUserId)) userLookup.push({ _id: authUserId });
+  if (!isNaN(Number(authUserId))) userLookup.push({ userId: Number(authUserId) });
+  if (userLookup.length === 0) return { allowed: false, expiresAt: null, isManager: false };
+
+  const userDoc: any = await User.findOne({ $or: userLookup })
+    .select('roomLockExpiresAt storeInventory')
+    .lean();
+  const expiresAt = extractActiveRoomLockExpiry(userDoc);
+  return { allowed: Boolean(expiresAt), expiresAt, isManager: false };
+};
+
+export const unlockExpiredRoom = async (roomDocOrLean: any): Promise<void> => {
+  if (!roomDocOrLean?._id) return;
+  try {
+    await Room.updateOne(
+      { _id: roomDocOrLean._id },
+      { $set: { isLocked: false, mode: 'Public', lockExpiresAt: null }, $unset: { pinHash: 1 } }
+    );
+    const canonicalChannel = normalizeRoomId(String(roomDocOrLean.channelName || ''));
+    if (canonicalChannel) {
+      const roomKey = `voice_room:${canonicalChannel}`;
+      const rawState = await redis.get(roomKey);
+      if (rawState) {
+        const state = JSON.parse(rawState);
+        state.isLocked = false;
+        state.hasPin = false;
+        state.mode = 'Public';
+        await redis.set(roomKey, JSON.stringify(state), 'EX', 86400);
+      }
+      const io = getIOOptional();
+      if (io) {
+        const payload = {
+          roomId: canonicalChannel,
+          isLocked: false,
+          hasPin: false,
+          mode: 'Public',
+          expired: true,
+        };
+        io.to(`voice_room_channel:${canonicalChannel}`).emit('voice_room:details_updated', payload);
+        io.to(`room:${canonicalChannel}`).emit('voice_room:details_updated', payload);
+        io.emit('voiceRoomUpdated', { roomId: canonicalChannel, isLocked: false });
+      }
+    }
+  } catch (err) {
+    console.warn('[unlockExpiredRoom] Warning:', (err as any)?.message);
+  }
+};
+
+export const sweepExpiredRoomLocks = async (): Promise<number> => {
+  try {
+    const now = new Date();
+    const lockedRooms: any[] = await Room.find({ isLocked: true })
+      .populate('ownerId', 'roomLockExpiresAt storeInventory isGlobalRoomManager role officialPowers')
+      .select('_id channelName ownerId isLocked lockExpiresAt')
+      .lean();
+
+    let unlockedCount = 0;
+    for (const room of lockedRooms) {
+      const lockExpMs = room?.lockExpiresAt ? new Date(room.lockExpiresAt).getTime() : 0;
+      const owner = room?.ownerId as any;
+      const ownerActiveExp = extractActiveRoomLockExpiry(owner, now.getTime());
+      const ownerIsManager = Boolean(
+        owner?.isGlobalRoomManager ||
+        owner?.officialPowers?.isGlobalRoomManager ||
+        ['owner', 'admin', 'superAdmin', 'operator'].includes(String(owner?.role || ''))
+      );
+
+      const isExplicitlyExpired = lockExpMs > 0 && lockExpMs <= now.getTime();
+      const isLegacyWithoutPrivilege = lockExpMs === 0 && !ownerActiveExp && !ownerIsManager;
+
+      if (isExplicitlyExpired || isLegacyWithoutPrivilege) {
+        await unlockExpiredRoom(room);
+        unlockedCount += 1;
+      }
+    }
+
+    await User.updateMany(
+      { roomLockExpiresAt: { $lte: now } },
+      { $set: { roomLockExpiresAt: null } }
+    );
+    return unlockedCount;
+  } catch (err) {
+    console.warn('[sweepExpiredRoomLocks] Warning:', (err as any)?.message);
+    return 0;
+  }
+};
+
 export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
   try {
     const { category, search, country, limit = 50 } = req.query;
@@ -161,7 +269,7 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
       ];
     }
     const rooms = await Room.find(filter)
-      .populate('ownerId', 'userId name image avatar gender meethiId country uniqueId customDisplayId displayId storeInventory equippedCustomId')
+      .populate('ownerId', 'userId name image avatar gender meethiId country uniqueId customDisplayId displayId storeInventory equippedCustomId roomLockExpiresAt')
       .sort({ updatedAt: -1 })
       .limit(Math.max(Number(limit) * 2, 100))
       .lean();
@@ -282,6 +390,15 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
         }
       }
 
+      const lockExpired = Boolean(
+        (r as any).isLocked &&
+        (r as any).lockExpiresAt &&
+        new Date((r as any).lockExpiresAt).getTime() <= Date.now()
+      );
+      if (lockExpired) {
+        void unlockExpiredRoom(r);
+      }
+
       formattedRooms.push({
         id: canonicalRoomId, // 9-digit canonical room ID
         roomId: canonicalRoomId,
@@ -303,9 +420,10 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
         participantAvatars: participantAvatars.slice(0, 8),
         onlineCount: String(onlineCount),
         category: r.category || 'Chat 💬',
-        mode: r.mode || 'Public',
-        isLocked: Boolean((r as any).isLocked && (r as any).pinHash),
-        hasPin: Boolean((r as any).pinHash),
+        mode: lockExpired ? 'Public' : (r.mode || 'Public'),
+        isLocked: Boolean(!lockExpired && (r as any).isLocked && (r as any).pinHash),
+        hasPin: Boolean(!lockExpired && (r as any).pinHash),
+        lockExpiresAt: lockExpired ? null : ((r as any).lockExpiresAt || null),
         seatCount: r.seatCount || 8,
         isActive: r.isActive,
         isPinned,
@@ -477,6 +595,21 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
       return res.status(400).json({ success: false, message: 'Set a 4-digit PIN before enabling room privacy.' });
     }
 
+    let grantedLockExpiresAt: Date | null = (room as any)?.lockExpiresAt || null;
+    if (isLocked) {
+      const authId = String(user.id || user._id || '').trim();
+      const powers = await getUserOfficialPowers(authId);
+      const lockPriv = await getUserActiveRoomLock(authId, powers);
+      if (!lockPriv.allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'ROOM_LOCK_REQUIRED',
+          message: 'Active Room Lock pass from Store (7, 15, or 30 Days) is required to lock your room.',
+        });
+      }
+      grantedLockExpiresAt = lockPriv.expiresAt;
+    }
+
     if (seatCount !== undefined) validateRoomSeatCount(seatCount);
     return await withRoomSeatLock(room?.channelName || roomChannelId, async () => {
     let resizedState: any = null;
@@ -496,6 +629,7 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
         about: typeof about === 'string' ? about : '',
         mode: isLocked ? 'Private (PIN)' : (mode || 'Public'),
         isLocked,
+        lockExpiresAt: isLocked ? grantedLockExpiresAt : null,
         ...(isLocked && roomPin ? { pinHash: await bcrypt.hash(roomPin, 10) } : {}),
         isActive: true,
       });
@@ -507,6 +641,7 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
       if (category) room.category = category;
       if (seatCount) (room as any).seatCount = seatCount;
       (room as any).isLocked = isLocked;
+      (room as any).lockExpiresAt = isLocked ? grantedLockExpiresAt : null;
       (room as any).mode = isLocked ? 'Private (PIN)' : (mode && !/private\s*\(pin\)/i.test(String(mode)) ? mode : 'Public');
       if (isLocked && roomPin) (room as any).pinHash = await bcrypt.hash(roomPin, 10);
       if (!isLocked) (room as any).pinHash = undefined;
@@ -660,6 +795,12 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, message: 'Room not found.' });
     }
     const officialPowers = await getUserOfficialPowers(userId);
+    if (roomDocument.isLocked && roomDocument.lockExpiresAt && new Date(roomDocument.lockExpiresAt).getTime() <= Date.now()) {
+      await unlockExpiredRoom(roomDocument);
+      roomDocument.isLocked = false;
+      roomDocument.pinHash = undefined;
+      roomDocument.lockExpiresAt = null;
+    }
     const isRoomLockedWithPin = Boolean(roomDocument.isLocked && roomDocument.pinHash);
     const grant = isRoomLockedWithPin ? await redis.get(roomPinGrantKey(roomDocument, userId)) : null;
     if (!canEnterLockedRoom(roomDocument, req.user, grant, officialPowers?.isGlobalRoomManager === true)) return res.status(403).json({ success: false, code: 'ROOM_PIN_REQUIRED', message: 'Enter the room PIN before joining.' });
@@ -825,16 +966,26 @@ export const setRoomLockPin = async (req: AuthRequest, res: Response) => {
 
     if (!isOwner && !powers?.isGlobalRoomManager) return res.status(403).json({ success: false, message: 'Only the room owner or an official room manager can lock/unlock this room.' });
     if (isLocked) {
+      const lockPriv = await getUserActiveRoomLock(authId, powers);
+      if (!lockPriv.allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'ROOM_LOCK_REQUIRED',
+          message: 'Active Room Lock pass from Store (7, 15, or 30 Days) is required to lock this room.',
+        });
+      }
       if (!/^\d{4}$/.test(String(pin || ''))) {
         return res.status(400).json({ success: false, message: 'Please set a 4-digit PIN password' });
       }
       room.pinHash = await bcrypt.hash(String(pin), 10);
       room.isLocked = true;
       room.mode = 'Private (PIN)';
+      (room as any).lockExpiresAt = lockPriv.expiresAt;
     } else {
       room.isLocked = false;
       room.pinHash = undefined;
       room.mode = 'Public';
+      (room as any).lockExpiresAt = null;
     }
 
     await room.save();
@@ -914,6 +1065,10 @@ export const verifyRoomLockPin = async (req: AuthRequest, res: Response) => {
     if (!room.isLocked) {
       // Room has no password set
       return res.status(200).json({ success: true, valid: true });
+    }
+    if ((room as any).lockExpiresAt && new Date((room as any).lockExpiresAt).getTime() <= Date.now()) {
+      await unlockExpiredRoom(room);
+      return res.status(200).json({ success: true, valid: true, message: 'Room lock expired; room is now public' });
     }
 
     if (!/^\d{4}$/.test(pin) || !room.pinHash) return res.status(400).json({ success: false, valid: false, message: 'Invalid room PIN' });
