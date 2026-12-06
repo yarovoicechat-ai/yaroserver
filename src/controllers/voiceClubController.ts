@@ -287,6 +287,8 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
         isPinned,
         pinnedOrder,
         pinnedAt: r.pinnedAt,
+        createdAt: (r as any).createdAt || r.pinnedAt || null,
+        updatedAt: (r as any).updatedAt || r.pinnedAt || null,
       });
     });
 

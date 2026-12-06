@@ -62,7 +62,7 @@ export class GameWalletService {
 
   public static async markClientManagedWallet(
     userId: unknown,
-    ttlSeconds = 300
+    ttlSeconds = 86400
   ): Promise<void> {
     const key = String(userId || '').trim();
     if (!key) return;
@@ -249,7 +249,7 @@ export class GameWalletService {
         // Non-blocking fallback for spentCoin schema validation differences
       }
 
-      void this.markClientManagedWallet(updatedUser._id);
+      await this.markClientManagedWallet(updatedUser._id, 86400);
       this.emitBalanceUpdated(updatedUser._id, updatedUser.userId, balanceAfter);
 
       return {
@@ -353,7 +353,7 @@ export class GameWalletService {
         // Non-blocking
       }
 
-      void this.markClientManagedWallet(updatedUser._id);
+      await this.markClientManagedWallet(updatedUser._id, 86400);
       this.emitBalanceUpdated(updatedUser._id, updatedUser.userId, balanceAfter);
 
       return {

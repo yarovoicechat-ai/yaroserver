@@ -44,7 +44,7 @@ export class GameSessionService {
     }
 
     if (params.clientManagedWallet) {
-      await GameWalletService.markClientManagedWallet(user._id, 300);
+      await GameWalletService.markClientManagedWallet(user._id, 86400);
     }
 
     // Find or create game session for this room
