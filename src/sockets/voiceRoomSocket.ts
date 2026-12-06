@@ -809,9 +809,34 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         console.log(`[VoiceRoom] Reconnected user ${userData.userId} in room ${roomId}. Grace timer cleared.`);
       }
 
-      // Preserve active seated users during room entry.
-      // Seated users must ONLY be removed when they leave explicitly, disconnect after 45s grace timer, or are removed by host.
+      // Prune stale ghost users/seats whose sockets disconnected across restarts/network drops
+      // (while preserving users currently inside a valid 45s reconnect grace window).
       try {
+        const connectedSockets = await io.in(socketRoomChannel).fetchSockets().catch(() => []);
+        const liveSocketIds = new Set<string>(connectedSockets.map((s: any) => String(s.id)));
+        liveSocketIds.add(String(socket.id));
+
+        Object.entries(state.onlineUsers).forEach(([uid, pres]: [string, any]) => {
+          if (String(uid) === String(userData.userId)) return;
+          const uidTimerKey = `${roomId}:${uid}`;
+          if (disconnectGraceTimers.has(uidTimerKey)) return;
+          if (!pres?.socketId || !liveSocketIds.has(String(pres.socketId))) {
+            delete state.onlineUsers[uid];
+          }
+        });
+
+        const activeOnlineIds = new Set<string>(Object.keys(state.onlineUsers || {}));
+        if (Array.isArray(state.seats)) {
+          state.seats = state.seats.map((seat) => {
+            if (!seat?.user) return seat;
+            const seatUid = String(seat.user.userId || (seat.user as any)._id || (seat.user as any).id || '');
+            if (!seatUid || seatUid === String(userData.userId)) return seat;
+            if (activeOnlineIds.has(seatUid) || disconnectGraceTimers.has(`${roomId}:${seatUid}`)) {
+              return seat;
+            }
+            return { ...seat, user: null, isMuted: true };
+          });
+        }
         if (!state.seats[0]?.user) state.hostUser = null;
       } catch (presenceErr) {
         console.warn("[VoiceRoom] Presence reconciliation warning:", presenceErr);

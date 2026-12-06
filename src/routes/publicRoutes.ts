@@ -287,9 +287,23 @@ router.get('/search', async (req: Request, res: Response) => {
             .limit(limitNum)
             .lean();
 
-        const roomsList = rawRooms.map((r: any) => {
+        const redis = (await import('../configs/redisConfig')).default;
+        const redisKeys = rawRooms.map((r: any) => `voice_room:${r.channelName}`);
+        const redisStates = redisKeys.length > 0 ? await redis.mget(...redisKeys).catch(() => []) : [];
+
+        const roomsList = rawRooms.map((r: any, idx: number) => {
             const owner = r.ownerId || {};
             const hostId = String(owner.userId || owner.meethiId || owner._id || r.channelName);
+            let liveOnlineCount = 0;
+            const rawState = redisStates[idx];
+            if (rawState) {
+                try {
+                    const parsed = JSON.parse(rawState);
+                    if (parsed?.onlineUsers && typeof parsed.onlineUsers === 'object') {
+                        liveOnlineCount = Object.keys(parsed.onlineUsers).length;
+                    }
+                } catch (_) {}
+            }
             return {
                 id: r.channelName,
                 roomId: r.channelName,
@@ -299,7 +313,7 @@ router.get('/search', async (req: Request, res: Response) => {
                 hostId,
                 ownerId: owner._id,
                 coverImage: r.coverImage || owner.image || owner.avatar || '',
-                onlineCount: r.members?.length ? String(r.members.length) : '1',
+                onlineCount: String(liveOnlineCount),
                 category: r.category || 'Chat 💬',
                 mode: r.mode || 'Public',
                 seatCount: r.seatCount || 8,

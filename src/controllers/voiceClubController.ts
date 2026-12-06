@@ -314,21 +314,30 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
       if (rawState) {
         try {
           const parsed = JSON.parse(rawState);
-          if (Array.isArray(parsed?.seats)) {
-            parsed.seats.forEach((seat: any) => {
-              if (seat?.user) {
-                pushAvatar(seat.user.avatar || seat.user.image || seat.user.profilePic);
-              }
-            });
-          }
           if (parsed?.onlineUsers && typeof parsed.onlineUsers === 'object') {
             const onlineEntries = Object.values(parsed.onlineUsers) as any[];
             onlineCount = onlineEntries.length;
-            onlineEntries.forEach((u: any) => {
-              if (participantAvatars.length < 8) {
-                pushAvatar(u?.avatar || u?.image || u?.profilePic);
+            if (onlineCount > 0) {
+              const onlineIdSet = new Set(
+                onlineEntries
+                  .flatMap((u: any) => [u?.userId, u?.id, u?._id])
+                  .filter(Boolean)
+                  .map((v: any) => String(v))
+              );
+              if (Array.isArray(parsed?.seats)) {
+                parsed.seats.forEach((seat: any) => {
+                  const seatUid = String(seat?.user?.userId || seat?.user?.id || seat?.user?._id || '');
+                  if (seat?.user && seatUid && onlineIdSet.has(seatUid)) {
+                    pushAvatar(seat.user.avatar || seat.user.image || seat.user.profilePic);
+                  }
+                });
               }
-            });
+              onlineEntries.forEach((u: any) => {
+                if (participantAvatars.length < 8) {
+                  pushAvatar(u?.avatar || u?.image || u?.profilePic);
+                }
+              });
+            }
           }
         } catch (_) {}
       }
