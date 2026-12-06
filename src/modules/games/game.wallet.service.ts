@@ -40,6 +40,67 @@ export interface RefundBetParams {
 export class GameWalletService {
   // Per-user sequential lock prevents concurrent Mongo write races during rapid betting
   private static userLocks = new Map<string, Promise<any>>();
+  private static clientManagedUsers = new Map<string, number>();
+  private static CLIENT_MANAGED_PREFIX = 'wallet:client_managed:';
+
+  private static async getReadyRedis() {
+    if (
+      process.env.NODE_ENV === 'test' ||
+      process.argv.some((a) => a.includes('.test.')) ||
+      process.execArgv.some((a) => a.includes('test'))
+    ) {
+      return null;
+    }
+    try {
+      const mod = await import('../../configs/redisConfig');
+      const client = mod?.default;
+      return client && client.status === 'ready' ? client : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public static async markClientManagedWallet(
+    userId: unknown,
+    ttlSeconds = 300
+  ): Promise<void> {
+    const key = String(userId || '').trim();
+    if (!key) return;
+    this.clientManagedUsers.set(key, Date.now() + ttlSeconds * 1000);
+    try {
+      const redis = await this.getReadyRedis();
+      if (redis) {
+        await redis.set(`${this.CLIENT_MANAGED_PREFIX}${key}`, '1', 'EX', ttlSeconds);
+      }
+    } catch {
+      // Non-blocking fallback to in-memory map
+    }
+  }
+
+  public static async isClientManagedWallet(userId: unknown): Promise<boolean> {
+    const key = String(userId || '').trim();
+    if (!key) return false;
+    const localExp = this.clientManagedUsers.get(key);
+    if (localExp && localExp > Date.now()) {
+      return true;
+    }
+    if (localExp) {
+      this.clientManagedUsers.delete(key);
+    }
+    try {
+      const redis = await this.getReadyRedis();
+      if (redis) {
+        const val = await redis.get(`${this.CLIENT_MANAGED_PREFIX}${key}`);
+        if (val === '1') {
+          this.clientManagedUsers.set(key, Date.now() + 60 * 1000);
+          return true;
+        }
+      }
+    } catch {
+      // Redis unavailable; rely on local fallback
+    }
+    return false;
+  }
 
   private static emitBalanceUpdated(userObjectId: any, numericUserId: any, diamonds: number) {
     import('../../sockets')
@@ -188,6 +249,7 @@ export class GameWalletService {
         // Non-blocking fallback for spentCoin schema validation differences
       }
 
+      void this.markClientManagedWallet(updatedUser._id);
       this.emitBalanceUpdated(updatedUser._id, updatedUser.userId, balanceAfter);
 
       return {
@@ -291,6 +353,7 @@ export class GameWalletService {
         // Non-blocking
       }
 
+      void this.markClientManagedWallet(updatedUser._id);
       this.emitBalanceUpdated(updatedUser._id, updatedUser.userId, balanceAfter);
 
       return {

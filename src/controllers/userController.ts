@@ -665,6 +665,11 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
       Object.assign(userToUpdate, updatedFields);
       await userToUpdate.save();
 
+      if (coins !== undefined || diamonds !== undefined) {
+        const { emitUserBalanceUpdated } = await import('../utils/balanceEmitter');
+        emitUserBalanceUpdated(userToUpdate);
+      }
+
       // If user is a host and avatar changed, update Host model too
       if (cleanImage !== undefined && userToUpdate.role === 'host') {
         await Host.updateOne(

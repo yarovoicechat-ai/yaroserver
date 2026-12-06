@@ -5,6 +5,7 @@ import { UserInterface } from '../../interfaces/user.interface';
 import { InternalWalletTransaction, IInternalWalletTransaction } from './internalWallet.model';
 import { CoinsTransaction } from '../../models/spentCoinModel';
 import { TransactionType } from '../../constants/user';
+import { GameWalletService } from '../games/game.wallet.service';
 
 export interface InternalWalletOperationParams {
   userId: string | number;
@@ -128,6 +129,24 @@ export class InternalWalletService {
 
     // 3. Resolve user
     const user = await this.resolveUser(identifier);
+
+    // Prevent double-debit when the active app session already manages bets via /games/session/:id/bet
+    if (await GameWalletService.isClientManagedWallet(user._id)) {
+      const currentCoins = Number(user.diamonds ?? 0);
+      return {
+        transactionId: `delegated_${cleanIdempotencyKey}`,
+        referenceId: cleanReferenceId,
+        userId: String(user._id),
+        numericUserId: user.userId,
+        type: 'DEBIT',
+        amount,
+        balanceBefore: currentCoins,
+        balanceAfter: currentCoins,
+        currency: 'COINS',
+        status: 'COMPLETED',
+        alreadyProcessed: true,
+      };
+    }
 
     // 4. Atomic balance decrement with balance check
     // MongoDB single-document update is atomic: { coins: { $gte: amount } } guarantees no negative balance.
@@ -322,6 +341,25 @@ export class InternalWalletService {
 
     // 3. Resolve user
     const user = await this.resolveUser(identifier);
+
+    // Prevent double-credit when the active app session already settles wins via /games/session/:id/payout
+    if (await GameWalletService.isClientManagedWallet(user._id)) {
+      const currentCoins = Number(user.diamonds ?? 0);
+      return {
+        transactionId: `delegated_${cleanIdempotencyKey}`,
+        referenceId: cleanReferenceId,
+        userId: String(user._id),
+        numericUserId: user.userId,
+        type: 'CREDIT',
+        amount,
+        balanceBefore: currentCoins,
+        balanceAfter: currentCoins,
+        currency: 'COINS',
+        status: 'COMPLETED',
+        alreadyProcessed: true,
+      };
+    }
+
     const balanceBefore = Number(user.diamonds ?? 0);
 
     // 4. Atomic balance increment

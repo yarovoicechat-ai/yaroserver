@@ -257,6 +257,11 @@ export const updateTestFakeUser = async (req: AuthRequest, res: Response) => {
 
     await targetUser.save();
 
+    if (coins !== undefined || diamonds !== undefined) {
+      const { emitUserBalanceUpdated } = await import('../utils/balanceEmitter');
+      emitUserBalanceUpdated(targetUser);
+    }
+
     await AuditLog.create({
       adminId: owner.id,
       action: 'UPDATE_TEST_FAKE_PROFILE',

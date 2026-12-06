@@ -5,6 +5,7 @@ import { Game } from './game.models/game.model';
 import { User } from '../../models/user.model';
 import { Types } from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
+import { GameWalletService } from './game.wallet.service';
 
 export interface ILaunchTicketData {
   ticket: string;
@@ -33,12 +34,17 @@ export class GameSessionService {
     gameId: string;
     roomId: string;
     sessionId?: string;
+    clientManagedWallet?: boolean;
   }): Promise<{ ticket: string; sessionId: string; gameUrl: string; expiresAt: number; diamonds: number }> {
     const { userId, gameId, roomId } = params;
 
     const user = await User.findById(userId).select('name nickName avatar image diamonds').lean();
     if (!user) {
       throw new Error('User not found');
+    }
+
+    if (params.clientManagedWallet) {
+      await GameWalletService.markClientManagedWallet(user._id, 300);
     }
 
     // Find or create game session for this room

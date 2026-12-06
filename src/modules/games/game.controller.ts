@@ -33,7 +33,7 @@ export class GameController {
         return sendResponse(res, 401, false, 'Unauthorized');
       }
 
-      const { gameId, roomId, sessionId } = req.body;
+      const { gameId, roomId, sessionId, clientManagedWallet } = req.body;
       if (!gameId || !roomId) {
         return sendResponse(res, 400, false, 'gameId and roomId are required');
       }
@@ -43,6 +43,7 @@ export class GameController {
         gameId,
         roomId,
         sessionId,
+        clientManagedWallet: Boolean(clientManagedWallet),
       });
 
       return sendResponse(res, 200, true, 'Game launch ticket created', {

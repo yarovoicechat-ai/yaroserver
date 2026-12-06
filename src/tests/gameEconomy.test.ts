@@ -110,3 +110,10 @@ test('Official Currency Economy: Coins vs Beans strict segregation', () => {
   assert.equal(isBeanOperationPermitted('WITHDRAW'), true);
   assert.equal(isBeanOperationPermitted('DIRECT_SPEND'), false);
 });
+
+test('GameWalletService: clientManagedWallet tracks active app-managed sessions', async () => {
+  const { GameWalletService } = await import('../modules/games/game.wallet.service');
+  assert.equal(await GameWalletService.isClientManagedWallet('unmarked_user_1'), false);
+  await GameWalletService.markClientManagedWallet('marked_user_1', 60);
+  assert.equal(await GameWalletService.isClientManagedWallet('marked_user_1'), true);
+});

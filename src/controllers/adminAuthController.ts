@@ -409,6 +409,9 @@ export const addCoinsToUser = async (req: AuthRequest, res: Response) => {
             sellerId: req.user?.userId
         });
 
+        const { emitUserBalanceUpdated } = await import('../utils/balanceEmitter');
+        emitUserBalanceUpdated(user);
+
         return sendResponse(res, 200, true, "Coins added successfully", {
             coins: user.diamonds,
             diamonds: user.diamonds,
@@ -461,6 +464,9 @@ export const addDiamondsToUser = async (req: AuthRequest, res: Response) => {
             date: new Date(),
             sellerId: req.user?.userId
         });
+
+        const { emitUserBalanceUpdated } = await import('../utils/balanceEmitter');
+        emitUserBalanceUpdated(user);
 
         return sendResponse(res, 200, true, "Coins added successfully", {
             coins: user.diamonds,
