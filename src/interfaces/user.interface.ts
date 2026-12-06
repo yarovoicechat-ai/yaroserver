@@ -241,6 +241,7 @@ export interface UserInterface extends Document {
   appRole?: string;
   appFeatures?: Record<string, any>;
   yaroId?: string;
+  clientManagedWalletUntil?: Date | null;
   isBanned?: boolean;
   banType?: 'temporary' | 'permanent' | null;
   banReason?: string;

@@ -283,6 +283,7 @@ const userSchema = new Schema<UserInterface>(
     appRole: { type: String, default: "" },
     appFeatures: { type: Object, default: {} },
     yaroId: { type: String, default: "", index: true },
+    clientManagedWalletUntil: { type: Date, default: null },
   },
   {
     timestamps: true,

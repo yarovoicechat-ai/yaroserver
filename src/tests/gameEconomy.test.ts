@@ -116,4 +116,13 @@ test('GameWalletService: clientManagedWallet tracks active app-managed sessions'
   assert.equal(await GameWalletService.isClientManagedWallet('unmarked_user_1'), false);
   await GameWalletService.markClientManagedWallet('marked_user_1', 60);
   assert.equal(await GameWalletService.isClientManagedWallet('marked_user_1'), true);
+  // Persisted User.clientManagedWalletUntil bypasses cold Map/Redis across cluster workers
+  assert.equal(
+    await GameWalletService.isClientManagedWallet('cold_worker_user', new Date(Date.now() + 60_000)),
+    true
+  );
+  assert.equal(
+    await GameWalletService.isClientManagedWallet('expired_worker_user', new Date(Date.now() - 1_000)),
+    false
+  );
 });

@@ -131,7 +131,7 @@ export class InternalWalletService {
     const user = await this.resolveUser(identifier);
 
     // Prevent double-debit when the active app session already manages bets via /games/session/:id/bet
-    if (await GameWalletService.isClientManagedWallet(user._id)) {
+    if (await GameWalletService.isClientManagedWallet(user._id, (user as any).clientManagedWalletUntil)) {
       const currentCoins = Number(user.diamonds ?? 0);
       return {
         transactionId: `delegated_${cleanIdempotencyKey}`,
@@ -343,7 +343,7 @@ export class InternalWalletService {
     const user = await this.resolveUser(identifier);
 
     // Prevent double-credit when the active app session already settles wins via /games/session/:id/payout
-    if (await GameWalletService.isClientManagedWallet(user._id)) {
+    if (await GameWalletService.isClientManagedWallet(user._id, (user as any).clientManagedWalletUntil)) {
       const currentCoins = Number(user.diamonds ?? 0);
       return {
         transactionId: `delegated_${cleanIdempotencyKey}`,

@@ -54,7 +54,7 @@ export class GameWalletService {
     try {
       const mod = await import('../../configs/redisConfig');
       const client = mod?.default;
-      return client && client.status === 'ready' ? client : null;
+      return client && (client.status === 'ready' || client.status === 'connect') ? client : null;
     } catch {
       return null;
     }
@@ -66,18 +66,37 @@ export class GameWalletService {
   ): Promise<void> {
     const key = String(userId || '').trim();
     if (!key) return;
-    this.clientManagedUsers.set(key, Date.now() + ttlSeconds * 1000);
+    const expiresAtMs = Date.now() + ttlSeconds * 1000;
+    this.clientManagedUsers.set(key, expiresAtMs);
     try {
       const redis = await this.getReadyRedis();
       if (redis) {
         await redis.set(`${this.CLIENT_MANAGED_PREFIX}${key}`, '1', 'EX', ttlSeconds);
       }
     } catch {
-      // Non-blocking fallback to in-memory map
+      // Non-blocking fallback to in-memory map & DB
+    }
+    try {
+      if (mongoose.connection.readyState === 1 && Types.ObjectId.isValid(key)) {
+        await User.updateOne(
+          { _id: new Types.ObjectId(key) },
+          { $set: { clientManagedWalletUntil: new Date(expiresAtMs) } }
+        );
+      }
+    } catch {
+      // Non-blocking fallback
     }
   }
 
-  public static async isClientManagedWallet(userId: unknown): Promise<boolean> {
+  public static async isClientManagedWallet(userId: unknown, dbTimestamp?: Date | string | number | null): Promise<boolean> {
+    if (dbTimestamp) {
+      const dbMs = new Date(dbTimestamp).getTime();
+      if (!isNaN(dbMs) && dbMs > Date.now()) {
+        const key = String(userId || '').trim();
+        if (key) this.clientManagedUsers.set(key, dbMs);
+        return true;
+      }
+    }
     const key = String(userId || '').trim();
     if (!key) return false;
     const localExp = this.clientManagedUsers.get(key);
@@ -97,7 +116,19 @@ export class GameWalletService {
         }
       }
     } catch {
-      // Redis unavailable; rely on local fallback
+      // Redis unavailable; check DB / local fallback
+    }
+    try {
+      if (mongoose.connection.readyState === 1 && Types.ObjectId.isValid(key)) {
+        const doc = await User.findById(key).select('clientManagedWalletUntil').lean();
+        const untilMs = doc?.clientManagedWalletUntil ? new Date(doc.clientManagedWalletUntil).getTime() : 0;
+        if (untilMs > Date.now()) {
+          this.clientManagedUsers.set(key, untilMs);
+          return true;
+        }
+      }
+    } catch {
+      // Non-blocking fallback
     }
     return false;
   }
