@@ -206,10 +206,11 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
 
       const isPinned = Boolean(r.isPinned);
       const pinnedOrder = Number(r.pinnedOrder || 0);
+      const isOfficialPinned = Boolean((r as any).isOfficialPinned);
 
       // Rule: "and agar us room me koe nhi to room dikhe hi nhi... chahe un room me koe ho ya na ho lekin room pin me rahe"
-      // If 0 users and NOT pinned, hide the room completely!
-      if (onlineCount === 0 && !isPinned) {
+      // If 0 users and NOT pinned (or official-pinned), hide the room completely!
+      if (onlineCount === 0 && !isPinned && !isOfficialPinned) {
         return;
       }
 
@@ -287,6 +288,8 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
         isPinned,
         pinnedOrder,
         pinnedAt: r.pinnedAt,
+        isOfficialPinned,
+        officialPinnedAt: (r as any).officialPinnedAt || null,
         createdAt: (r as any).createdAt || r.pinnedAt || null,
         updatedAt: (r as any).updatedAt || r.pinnedAt || null,
       });

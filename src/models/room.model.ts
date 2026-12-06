@@ -17,6 +17,8 @@ export interface IRoom extends Document {
     isPinned?: boolean;
     pinnedOrder?: number;
     pinnedAt?: Date;
+    isOfficialPinned?: boolean;
+    officialPinnedAt?: Date;
     themeId?: string;
     themeAsset?: any;
     seatSkinId?: string;
@@ -60,6 +62,8 @@ const RoomSchema = new Schema<IRoom>({
     isPinned: { type: Boolean, default: false },
     pinnedOrder: { type: Number, default: 0 },
     pinnedAt: { type: Date },
+    isOfficialPinned: { type: Boolean, default: false, index: true },
+    officialPinnedAt: { type: Date },
     themeId: { type: String, default: 'theme_1' },
     themeAsset: { type: Schema.Types.Mixed, default: null },
     seatSkinId: { type: String, default: null },

@@ -217,6 +217,7 @@ import {
     getActiveRoomsAdmin,
     emergencyCloseRoom,
     togglePinRoomAdmin,
+    toggleOfficialPinRoomAdmin,
     updatePinnedOrderAdmin
 } from '../controllers/liveRoomAdminController';
 
@@ -260,6 +261,8 @@ router.post('/rooms/:id/unban', verifyToken, unbanRoom);
 router.patch('/rooms/:id/unban', verifyToken, unbanRoom);
 router.patch('/rooms/:id/pin', verifyToken, togglePinRoomAdmin);
 router.post('/rooms/:id/pin', verifyToken, togglePinRoomAdmin);
+router.patch('/rooms/:id/official-pin', verifyToken, toggleOfficialPinRoomAdmin);
+router.post('/rooms/:id/official-pin', verifyToken, toggleOfficialPinRoomAdmin);
 router.post('/rooms/:id/kick', verifyToken, kickUserFromRoom);
 router.post('/rooms/:id/mute', verifyToken, muteUserInRoom);
 
@@ -789,6 +792,8 @@ router.post('/wallet/adjust', verifyToken, requireRoles('owner', 'superAdmin', '
 
 router.get('/rooms/active', verifyToken, requireRoles('owner', 'superAdmin', 'admin', 'operator', 'customerSupport'), getActiveRoomsAdmin);
 router.post('/rooms/:id/pin', verifyToken, requireRoles('owner', 'superAdmin', 'admin', 'operator'), togglePinRoomAdmin);
+router.patch('/rooms/:id/official-pin', verifyToken, requireRoles('owner', 'superAdmin', 'admin', 'operator'), toggleOfficialPinRoomAdmin);
+router.post('/rooms/:id/official-pin', verifyToken, requireRoles('owner', 'superAdmin', 'admin', 'operator'), toggleOfficialPinRoomAdmin);
 router.post('/rooms/pinned-order', verifyToken, requireRoles('owner', 'superAdmin', 'admin', 'operator'), updatePinnedOrderAdmin);
 router.post('/rooms/:id/close', verifyToken, requireRoles('owner', 'superAdmin', 'admin', 'operator', 'customerSupport'), emergencyCloseRoom);
 

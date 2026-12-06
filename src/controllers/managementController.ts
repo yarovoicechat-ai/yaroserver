@@ -64,6 +64,9 @@ export const getAllRooms = async (req: Request, res: Response, next: NextFunctio
         const query: any = {};
         if (status === 'banned') {
             query.isBanned = true;
+        } else if (status === 'official') {
+            query.isOfficialPinned = true;
+            query.isBanned = { $ne: true };
         } else if (status === 'normal' || status === 'active') {
             query.isBanned = { $ne: true };
         }
@@ -89,12 +92,14 @@ export const getAllRooms = async (req: Request, res: Response, next: NextFunctio
         const total = await Room.countDocuments(query);
         const totalBanned = await Room.countDocuments({ isBanned: true });
         const totalNormal = await Room.countDocuments({ isBanned: { $ne: true } });
+        const totalOfficial = await Room.countDocuments({ isOfficialPinned: true, isBanned: { $ne: true } });
 
         return sendResponse(res, 200, true, 'Rooms fetched successfully', {
             rooms,
             total,
             totalBanned,
             totalNormal,
+            totalOfficial,
             page: pageNum,
             limit: limitNum,
             totalPages: Math.ceil(total / limitNum)
@@ -123,6 +128,7 @@ export const banRoom = async (req: Request, res: Response, next: NextFunction): 
         room.banReason = String(reason || 'Banned by platform administration');
         room.isActive = false;
         room.isPinned = false;
+        room.isOfficialPinned = false;
         await room.save();
 
         try {

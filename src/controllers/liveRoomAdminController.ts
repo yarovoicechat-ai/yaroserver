@@ -11,9 +11,9 @@ import { AuthRequest } from '../middlewares/authorize.middleware';
  */
 export const getActiveRoomsAdmin = async (req: AuthRequest, res: Response) => {
     try {
-        const rooms = await Room.find({ $or: [{ isActive: true }, { isPinned: true }] })
+        const rooms = await Room.find({ $or: [{ isActive: true }, { isPinned: true }, { isOfficialPinned: true }] })
             .populate('ownerId', 'name userId image level country')
-            .sort({ isPinned: -1, pinnedOrder: 1, createdAt: -1 })
+            .sort({ isOfficialPinned: -1, isPinned: -1, pinnedOrder: 1, createdAt: -1 })
             .lean();
 
         const normalized = rooms.map((room: any) => {
@@ -39,6 +39,8 @@ export const getActiveRoomsAdmin = async (req: AuthRequest, res: Response) => {
                 isPinned: Boolean(room.isPinned),
                 pinnedOrder: Number(room.pinnedOrder || 0),
                 pinnedAt: room.pinnedAt,
+                isOfficialPinned: Boolean(room.isOfficialPinned),
+                officialPinnedAt: room.officialPinnedAt,
                 isActive: Boolean(room.isActive),
                 createdAt: room.createdAt
             };
@@ -128,6 +130,61 @@ export const updatePinnedOrderAdmin = async (req: AuthRequest, res: Response) =>
 };
 
 /**
+ * Toggle Official Room Pin from Admin Panel
+ * Only rooms pinned as Official appear under the Party screen "Official" tab/chip.
+ */
+export const toggleOfficialPinRoomAdmin = async (req: AuthRequest, res: Response) => {
+    try {
+        const { id } = req.params;
+        const { isOfficialPinned } = req.body;
+
+        const room = await Room.findOne({
+            $or: [
+                ...(mongoose.Types.ObjectId.isValid(id) ? [{ _id: id }] : []),
+                { channelName: id }
+            ]
+        });
+        if (!room) {
+            return sendResponse(res, 404, false, 'Room not found');
+        }
+
+        const nextState = isOfficialPinned !== undefined ? Boolean(isOfficialPinned) : !Boolean(room.isOfficialPinned);
+        if (nextState && !room.isActive) {
+            room.isActive = true;
+        }
+
+        room.isOfficialPinned = nextState;
+        if (nextState) {
+            room.officialPinnedAt = new Date();
+        }
+        await room.save();
+
+        if (req.user?.id) {
+            await AuditLog.create({
+                adminId: req.user.id,
+                action: nextState ? 'OFFICIAL_PIN_ROOM' : 'OFFICIAL_UNPIN_ROOM',
+                target: String(room._id),
+                details: `${nextState ? 'Pinned' : 'Unpinned'} room '${room.title}' as Official`,
+                ipAddress: req.ip || '127.0.0.1',
+            });
+        }
+
+        try {
+            const io = getIO();
+            io?.emit('voiceRoomUpdated', { roomId: room.channelName, isOfficialPinned: room.isOfficialPinned });
+        } catch (_) {}
+
+        return sendResponse(res, 200, true, `Room '${room.title}' ${nextState ? 'marked as Official' : 'removed from Official'}`, {
+            id: room._id,
+            isOfficialPinned: room.isOfficialPinned,
+            officialPinnedAt: room.officialPinnedAt,
+        });
+    } catch (err: any) {
+        return sendResponse(res, 500, false, err.message);
+    }
+};
+
+/**
  * Emergency terminate voice room
  */
 export const emergencyCloseRoom = async (req: AuthRequest, res: Response) => {
@@ -147,6 +204,7 @@ export const emergencyCloseRoom = async (req: AuthRequest, res: Response) => {
         const previousState = { isActive: room.isActive, channelName: room.channelName };
         room.isActive = false;
         room.isPinned = false; // Unpin if terminated
+        room.isOfficialPinned = false;
         await room.save();
 
         // Broadcast room closure via Socket.io to both channel and roomId rooms
