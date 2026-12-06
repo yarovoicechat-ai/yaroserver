@@ -136,8 +136,9 @@ export const renderYouTubeEmbedPlayer = (req: AuthRequest, res: Response) => {
           videoId: videoId,
           playerVars: {
             autoplay: autoplayFlag,
-            controls: 1,
-            fs: 1,
+            controls: 0,
+            fs: 0,
+            disablekb: 1,
             rel: 0,
             playsinline: 1,
             enablejsapi: 1,
