@@ -1177,9 +1177,11 @@ export const getPublicOfflineCoinSellers = async (_req: AuthRequest, res: Respon
           { 'appFeatures.coinSeller': true },
         ],
       })
-        .select('_id userId name image avatar sellerCoins role country customDisplayId isVerified')
+        .select('_id userId name image avatar sellerCoins role country customDisplayId isVerified isOnline lastActiveAt')
         .lean(),
-      CoinSellerProfile.find({}).select('userObjectId isActiveSeller sellerLevel').lean(),
+      CoinSellerProfile.find({})
+        .select('userObjectId isActiveSeller sellerLevel paymentCountries salesPriceImages whatsappCountryCode whatsappNumber quickMessages securityDeposit')
+        .lean(),
       SellerTransaction.aggregate([
         {
           $match: {
@@ -1222,9 +1224,18 @@ export const getPublicOfflineCoinSellers = async (_req: AuthRequest, res: Respon
           role: s.role || 'coinSeller',
           country: s.country || null,
           isVerified: Boolean(s.isVerified),
+          isOnline: Boolean(s.isOnline),
+          lastActiveAt: s.lastActiveAt || null,
+          paymentCountries: Array.isArray(prof?.paymentCountries) ? prof.paymentCountries : [],
+          salesPriceImages: Array.isArray(prof?.salesPriceImages) ? prof.salesPriceImages : [],
+          whatsappCountryCode: prof?.whatsappCountryCode || '+91',
+          whatsappNumber: prof?.whatsappNumber || '',
+          quickMessages: prof?.quickMessages || '',
+          securityDeposit: Number(prof?.securityDeposit || 0),
         };
       })
       .sort((a, b) => {
+        if (b.isOnline !== a.isOnline) return Number(b.isOnline) - Number(a.isOnline);
         if (b.availableCoins !== a.availableCoins) return b.availableCoins - a.availableCoins;
         return b.totalOrders - a.totalOrders;
       });
