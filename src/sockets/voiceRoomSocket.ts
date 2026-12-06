@@ -298,8 +298,10 @@ const getCanonicalRoomUser = async (socketUser: any, fallback: any = {}) => {
         .lean()
     : null;
   const source: any = dbUser || socketUser || {};
-  const identity = await IdentityResolverService.resolveEffectiveIdentity(source);
-  const vipExperience = await VipService.resolveVipExperience(source);
+  const [identity, vipExperience] = await Promise.all([
+    IdentityResolverService.resolveEffectiveIdentity(source),
+    VipService.resolveVipExperience(source),
+  ]);
   const id = String(source?._id || source?.id || "");
   const avatar =
     source?.image ||
@@ -684,7 +686,11 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
       const authUserDbId = String((user as any)?.id || (user as any)?._id || "").trim();
       const authUserNumId = String(user?.userId || "").trim();
-      const isGlobalManager = await isGlobalRoomManagerSocket(socket);
+      const isGlobalManager = Boolean(
+        userData?.isGlobalRoomManager ||
+        userData?.officialPowers?.isGlobalRoomManager ||
+        explicitRoomPowers(user as any).isGlobalRoomManager
+      );
 
       const authorizedHost = isRoomOwner({
         userId: authUserDbId,
@@ -733,136 +739,62 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         return;
       }
 
+      const previousOldRoomId = (socket as any).voiceRoomId;
       const socketRoomChannel = `voice_room_channel:${roomId}`;
-      await socket.join(socketRoomChannel);
-      await socket.join(`room:${roomId}`);
+      const joinChannels: Promise<any>[] = [
+        Promise.resolve(socket.join(socketRoomChannel)),
+        Promise.resolve(socket.join(`room:${roomId}`)),
+      ];
       if (rawRoomId !== roomId) {
-        await socket.join(`voice_room_channel:${rawRoomId}`);
-        await socket.join(`room:${rawRoomId}`);
+        joinChannels.push(
+          Promise.resolve(socket.join(`voice_room_channel:${rawRoomId}`)),
+          Promise.resolve(socket.join(`room:${rawRoomId}`)),
+        );
       }
       if (roomDocument?.channelName) {
         const docChannel = normalizeRoomId(String(roomDocument.channelName));
         if (docChannel !== roomId && docChannel !== rawRoomId) {
-          await socket.join(`voice_room_channel:${docChannel}`);
-          await socket.join(`room:${docChannel}`);
+          joinChannels.push(
+            Promise.resolve(socket.join(`voice_room_channel:${docChannel}`)),
+            Promise.resolve(socket.join(`room:${docChannel}`)),
+          );
         }
       }
       if (roomDocument?._id) {
         const docId = String(roomDocument._id);
         if (docId !== roomId && docId !== rawRoomId) {
-          await socket.join(`voice_room_channel:${docId}`);
-          await socket.join(`room:${docId}`);
+          joinChannels.push(
+            Promise.resolve(socket.join(`voice_room_channel:${docId}`)),
+            Promise.resolve(socket.join(`room:${docId}`)),
+          );
         }
       }
-
-      // Auto-vacate and cleanup previous room when user switches rooms or joins another room
-      const oldRoomId = (socket as any).voiceRoomId;
-      if (oldRoomId && oldRoomId !== roomId) {
-        try {
-          await socket.leave(`voice_room_channel:${oldRoomId}`);
-          await socket.leave(`room:${oldRoomId}`);
-          if ((socket as any).voiceRawRoomId && (socket as any).voiceRawRoomId !== roomId) {
-            await socket.leave(`voice_room_channel:${(socket as any).voiceRawRoomId}`);
-            await socket.leave(`room:${(socket as any).voiceRawRoomId}`);
-          }
-          await withRoomSeatLock(oldRoomId, async () => {
-            const oldState = await getVoiceRoomState(oldRoomId);
-            if (oldState && Array.isArray(oldState.seats)) {
-              let vacated = false;
-              oldState.seats = oldState.seats.map((s) => {
-                if (s.user && String(s.user.userId) === String(userData.userId)) {
-                  vacated = true;
-                  return { ...s, user: null, isMuted: true };
-                }
-                return s;
-              });
-              if (oldState.onlineUsers && oldState.onlineUsers[userData.userId]) {
-                delete oldState.onlineUsers[userData.userId];
-              }
-              if (vacated) {
-                await saveVoiceRoomState(oldState);
-                io.to(`voice_room_channel:${oldRoomId}`).emit('voice_room:seat_updated', {
-                  roomId: oldRoomId,
-                  seats: oldState.seats,
-                  targetUserId: userData.userId,
-                  action: 'vacated',
-                });
-                io.to(`voice_room_channel:${oldRoomId}`).emit('voice_room:user_left', {
-                  roomId: oldRoomId,
-                  userId: userData.userId,
-                  user: userData,
-                  onlineCount: Object.keys(oldState.onlineUsers || {}).length,
-                });
-              }
-            }
-          });
-        } catch (cleanErr) {
-          console.warn('[VoiceRoom] Error cleaning up old room on room switch:', cleanErr);
-        }
-      }
-
-      // Cross-room seat presence cleanup via Redis tracking:
-      // If user is currently seated in ANY other room, auto-vacate that seat so they never get stuck!
-      try {
-        const seatedRoomKey = `user_seated_room:${userData.userId}`;
-        const previousSeatedRoom = await redis.get(seatedRoomKey);
-        if (previousSeatedRoom && previousSeatedRoom !== roomId) {
-          await withRoomSeatLock(previousSeatedRoom, async () => {
-            const staleState = await getVoiceRoomState(previousSeatedRoom);
-            if (staleState && Array.isArray(staleState.seats)) {
-              let didVacate = false;
-              staleState.seats = staleState.seats.map((s) => {
-                if (s.user && String(s.user.userId) === String(userData.userId)) {
-                  didVacate = true;
-                  return { ...s, user: null, isMuted: true };
-                }
-                return s;
-              });
-              if (staleState.onlineUsers && staleState.onlineUsers[userData.userId]) {
-                delete staleState.onlineUsers[userData.userId];
-              }
-              if (didVacate) {
-                await saveVoiceRoomState(staleState);
-                io.to(`voice_room_channel:${previousSeatedRoom}`).emit('voice_room:seat_updated', {
-                  roomId: previousSeatedRoom,
-                  seats: staleState.seats,
-                  targetUserId: userData.userId,
-                  action: 'vacated',
-                });
-                io.to(`voice_room_channel:${previousSeatedRoom}`).emit('voice_room:user_left', {
-                  roomId: previousSeatedRoom,
-                  userId: userData.userId,
-                  user: userData,
-                  onlineCount: Object.keys(staleState.onlineUsers || {}).length,
-                });
-              }
-            }
-          });
-          await redis.del(seatedRoomKey);
-        }
-      } catch (redisCleanErr) {
-        console.warn('[VoiceRoom] Stale seated room cleanup notice:', redisCleanErr);
-      }
+      await Promise.all(joinChannels);
 
       (socket as any).voiceRoomId = roomId;
       (socket as any).voiceRawRoomId = rawRoomId;
       (socket as any).voiceUser = userData;
 
-      // Previously, an aggressive check auto-closed other rooms if an owner joined/visited another room,
-      // which caused "Room owner has visited another room. This room is now closed." errors whenever
-      // the owner browsed other rooms or joined rooms across multiple devices. Disabled to keep rooms persistent.
+      // Clean up any previous room / stale seat non-blocking so initial seats render immediately
+      if (previousOldRoomId && previousOldRoomId !== roomId) {
+        socket.leave(`voice_room_channel:${previousOldRoomId}`);
+        socket.leave(`room:${previousOldRoomId}`);
+        if ((socket as any).voiceRawRoomId && (socket as any).voiceRawRoomId !== roomId) {
+          socket.leave(`voice_room_channel:${(socket as any).voiceRawRoomId}`);
+          socket.leave(`room:${(socket as any).voiceRawRoomId}`);
+        }
+      }
 
       const state = await getVoiceRoomState(roomId, data.customSeats || 8, authorizedHost ? userData : null);
       if (!state.onlineUsers) state.onlineUsers = {};
       const timerKey = `${roomId}:${userData.userId}`;
       const reconnectingDuringGrace = disconnectGraceTimers.has(timerKey);
       const previousPresence = state.onlineUsers[userData.userId];
-      const roomSockets = await io.in(socketRoomChannel).fetchSockets();
-      const connectedSocketIds = new Set(roomSockets.map((roomSocket) => roomSocket.id));
+      const localRoomSockets = io.sockets?.adapter?.rooms?.get?.(socketRoomChannel);
       const wasOnline = Boolean(
         previousPresence &&
         (previousPresence.socketId === socket.id ||
-          connectedSocketIds.has(String(previousPresence.socketId || "")) ||
+          Boolean(previousPresence.socketId && localRoomSockets?.has?.(String(previousPresence.socketId))) ||
           reconnectingDuringGrace),
       );
       const membershipId = wasOnline
@@ -919,71 +851,6 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         }
       }
 
-      // Refresh cosmetics for any other already-seated users in Redis so rejoiners
-      // never receive stale/missing frames or identities for existing occupants.
-      try {
-        const otherSeatedUsers: any[] = state.seats
-          .map((s) => s.user as any)
-          .filter((u): u is any => Boolean(u && String(u.userId || '') && String(u.userId) !== String(userData.userId)));
-        if (otherSeatedUsers.length > 0) {
-          const seatNumericIds = otherSeatedUsers
-            .map((u: any) => Number(u.userId))
-            .filter((n) => !isNaN(n) && n > 0);
-          const seatObjectIds = otherSeatedUsers
-            .map((u: any) => String(u?._id || u?.id || ''))
-            .filter((id) => Types.ObjectId.isValid(id));
-          const seatQuery: any[] = [];
-          if (seatNumericIds.length) seatQuery.push({ userId: { $in: seatNumericIds } });
-          if (seatObjectIds.length) seatQuery.push({ _id: { $in: seatObjectIds } });
-          if (seatQuery.length) {
-            const dbSeatUsers: any[] = await User.find({ $or: seatQuery })
-              .select(
-                "userId name image avatar gender level wealthLevel role isSvip svipLevel equippedTag equippedTagAsset equippedCustomId customDisplayId uniqueId storeInventory equippedVehicle equippedVehicleAsset equippedFrame equippedFrameAsset frameId equippedAvatarFrame equippedEntry equippedEntryAsset equippedEntryEffect equippedEntryTag equippedEntrance equippedEntranceAsset equippedTassel equippedTasselAsset equippedBadge equippedBadges equippedChatBubble equippedChatBubbleAsset equippedVipId equippedSvipId equippedVipExpiresAt equippedSvipExpiresAt"
-              )
-              .lean();
-            const freshById = new Map<string, any>();
-            await Promise.all(
-              dbSeatUsers.map(async (du) => {
-                const [idRes, vipExp] = await Promise.all([
-                  IdentityResolverService.resolveEffectiveIdentity(du),
-                  VipService.resolveVipExperience(du),
-                ]);
-                const fresh = {
-                  name: du.name || undefined,
-                  avatar: du.image || du.avatar || undefined,
-                  image: du.image || du.avatar || undefined,
-                  effectiveIdentity: idRes,
-                  nameEffect: idRes?.nameEffect || null,
-                  ...roomUserCosmetics(du, idRes, vipExp),
-                  equippedTag: du.equippedTag || null,
-                  equippedTagAsset: du.equippedTagAsset || null,
-                  equippedChatBubble: du.equippedChatBubble || null,
-                  equippedChatBubbleAsset: du.equippedChatBubbleAsset || null,
-                  equippedVipId: du.equippedVipId || null,
-                  equippedSvipId: du.equippedSvipId || null,
-                  isSvip: Boolean(du.isSvip || du.equippedSvipId || vipExp?.isSvip),
-                  svipLevel: du.svipLevel || (du.isSvip ? 1 : null),
-                };
-                if (du.userId) freshById.set(String(du.userId), fresh);
-                if (du._id) freshById.set(String(du._id), fresh);
-              })
-            );
-            state.seats = state.seats.map((seat) => {
-              const sUser = seat.user as any;
-              if (!sUser || String(sUser.userId || '') === String(userData.userId)) return seat;
-              const patch = freshById.get(String(sUser.userId || '')) || freshById.get(String(sUser._id || sUser.id || ''));
-              if (!patch) return seat;
-              return { ...seat, user: { ...sUser, ...patch } };
-            });
-            if (state.seats[0]?.user) {
-              state.hostUser = state.seats[0].user;
-            }
-          }
-        }
-      } catch (hydrateErr) {
-        console.warn("[VoiceRoom] Seat cosmetic hydration warning:", hydrateErr);
-      }
-
       if (!state.onlineUsers) state.onlineUsers = {};
       if (!Array.isArray(state.admins)) state.admins = [];
       if (!Array.isArray(state.bannedChatUsers)) state.bannedChatUsers = [];
@@ -1007,7 +874,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         }
       }
 
-      const userPowers = userData?.officialPowers || (user as any)?.officialPowers || (await getUserOfficialPowers(String(userData.userId)));
+      const userPowers = userData?.officialPowers || explicitRoomPowers(user as any);
       const hasGhostPower = Boolean(userPowers?.canGhostEntry);
       const isStealth = Boolean(
         (isGlobalManager || hasGhostPower) &&
@@ -1044,33 +911,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
 
       await saveVoiceRoomState(state);
-      const openEventId = await claimRoomOpenEvent(redis, { roomId, membershipId, isOwner: authorizedHost && !isStealth, wasOnline });
-      if (openEventId) {
-        void notifyRoomFollowers({ ownerId: roomDocument?.ownerId || authUserDbId,
-          channelName: roomDocument?.channelName || roomId, title: state.title || data.roomTitle || '', openEventId })
-          .catch(error => console.warn('[Room] Follower notification failed:', error?.message));
-      }
 
-      if (shouldBroadcastJoin && !isStealth && userData.userId) {
-        RoomTaskService.recordVisitor(roomId, String(userData.userId)).catch((err) => {
-          console.warn("[VoiceRoom] Record visitor warning:", err);
-        });
-      }
-
-      if (ownerSeatUpdated || refreshedMemberSeatIndex !== null) {
-        const updatePayload = {
-        roomId,
-          seatIndex: refreshedMemberSeatIndex ?? 0,
-          user: userData,
-          seats: state.seats,
-        };
-        io.to(socketRoomChannel).emit("voice_room:seat_updated", updatePayload);
-        if (rawRoomId !== roomId) {
-          io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_updated", updatePayload);
-        }
-      }
-
-      // Send initial state to the joiner
+      // Send initial state to the joiner IMMEDIATELY before non-critical background hydration
       socket.emit("voice_room:state", {
         success: true,
         roomId: state.roomId,
@@ -1099,6 +941,19 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         mutedUsers: state.mutedUsers,
       });
 
+      if (ownerSeatUpdated || refreshedMemberSeatIndex !== null) {
+        const updatePayload = {
+          roomId,
+          seatIndex: refreshedMemberSeatIndex ?? 0,
+          user: userData,
+          seats: state.seats,
+        };
+        io.to(socketRoomChannel).emit("voice_room:seat_updated", updatePayload);
+        if (rawRoomId !== roomId) {
+          io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_updated", updatePayload);
+        }
+      }
+
       // Broadcast user join to all sockets in the channel
       if (shouldBroadcastJoin && !isStealth) {
         io.to(socketRoomChannel).emit("voice_room:user_joined", {
@@ -1109,6 +964,171 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           announcementSent: true,
         });
       }
+
+      // Non-blocking background tasks: previous-room seat cleanup, follower notifications, visitor logging, and cosmetic refresh
+      void (async () => {
+        try {
+          if (previousOldRoomId && previousOldRoomId !== roomId) {
+            await withRoomSeatLock(previousOldRoomId, async () => {
+              const oldState = await getVoiceRoomState(previousOldRoomId);
+              if (oldState && Array.isArray(oldState.seats)) {
+                let vacated = false;
+                oldState.seats = oldState.seats.map((s) => {
+                  if (s.user && String(s.user.userId) === String(userData.userId)) {
+                    vacated = true;
+                    return { ...s, user: null, isMuted: true };
+                  }
+                  return s;
+                });
+                if (oldState.onlineUsers && oldState.onlineUsers[userData.userId]) {
+                  delete oldState.onlineUsers[userData.userId];
+                }
+                if (vacated) {
+                  await saveVoiceRoomState(oldState);
+                  io.to(`voice_room_channel:${previousOldRoomId}`).emit('voice_room:seat_updated', {
+                    roomId: previousOldRoomId,
+                    seats: oldState.seats,
+                    targetUserId: userData.userId,
+                    action: 'vacated',
+                  });
+                  io.to(`voice_room_channel:${previousOldRoomId}`).emit('voice_room:user_left', {
+                    roomId: previousOldRoomId,
+                    userId: userData.userId,
+                    user: userData,
+                    onlineCount: Object.keys(oldState.onlineUsers || {}).length,
+                  });
+                }
+              }
+            });
+          }
+
+          const seatedRoomKey = `user_seated_room:${userData.userId}`;
+          const previousSeatedRoom = await redis.get(seatedRoomKey);
+          if (previousSeatedRoom && previousSeatedRoom !== roomId && previousSeatedRoom !== previousOldRoomId) {
+            await withRoomSeatLock(previousSeatedRoom, async () => {
+              const staleState = await getVoiceRoomState(previousSeatedRoom);
+              if (staleState && Array.isArray(staleState.seats)) {
+                let didVacate = false;
+                staleState.seats = staleState.seats.map((s) => {
+                  if (s.user && String(s.user.userId) === String(userData.userId)) {
+                    didVacate = true;
+                    return { ...s, user: null, isMuted: true };
+                  }
+                  return s;
+                });
+                if (staleState.onlineUsers && staleState.onlineUsers[userData.userId]) {
+                  delete staleState.onlineUsers[userData.userId];
+                }
+                if (didVacate) {
+                  await saveVoiceRoomState(staleState);
+                  io.to(`voice_room_channel:${previousSeatedRoom}`).emit('voice_room:seat_updated', {
+                    roomId: previousSeatedRoom,
+                    seats: staleState.seats,
+                    targetUserId: userData.userId,
+                    action: 'vacated',
+                  });
+                  io.to(`voice_room_channel:${previousSeatedRoom}`).emit('voice_room:user_left', {
+                    roomId: previousSeatedRoom,
+                    userId: userData.userId,
+                    user: userData,
+                    onlineCount: Object.keys(staleState.onlineUsers || {}).length,
+                  });
+                }
+              }
+            });
+            await redis.del(seatedRoomKey);
+          }
+
+          const openEventId = await claimRoomOpenEvent(redis, { roomId, membershipId, isOwner: authorizedHost && !isStealth, wasOnline });
+          if (openEventId) {
+            void notifyRoomFollowers({
+              ownerId: roomDocument?.ownerId || authUserDbId,
+              channelName: roomDocument?.channelName || roomId,
+              title: state.title || data.roomTitle || '',
+              openEventId,
+            }).catch(error => console.warn('[Room] Follower notification failed:', error?.message));
+          }
+
+          if (shouldBroadcastJoin && !isStealth && userData.userId) {
+            RoomTaskService.recordVisitor(roomId, String(userData.userId)).catch((err) => {
+              console.warn("[VoiceRoom] Record visitor warning:", err);
+            });
+          }
+
+          // Hydrate seated users' cosmetics in background if any occupant exists and push only if updated
+          const otherSeatedUsers: any[] = state.seats
+            .map((s) => s.user as any)
+            .filter((u): u is any => Boolean(u && String(u.userId || '') && String(u.userId) !== String(userData.userId)));
+          if (otherSeatedUsers.length > 0) {
+            const seatNumericIds = otherSeatedUsers
+              .map((u: any) => Number(u.userId))
+              .filter((n) => !isNaN(n) && n > 0);
+            const seatObjectIds = otherSeatedUsers
+              .map((u: any) => String(u?._id || u?.id || ''))
+              .filter((id) => Types.ObjectId.isValid(id));
+            const seatQuery: any[] = [];
+            if (seatNumericIds.length) seatQuery.push({ userId: { $in: seatNumericIds } });
+            if (seatObjectIds.length) seatQuery.push({ _id: { $in: seatObjectIds } });
+            if (seatQuery.length) {
+              const dbSeatUsers: any[] = await User.find({ $or: seatQuery })
+                .select(
+                  "userId name image avatar gender level wealthLevel role isSvip svipLevel equippedTag equippedTagAsset equippedCustomId customDisplayId uniqueId storeInventory equippedVehicle equippedVehicleAsset equippedFrame equippedFrameAsset frameId equippedAvatarFrame equippedEntry equippedEntryAsset equippedEntryEffect equippedEntryTag equippedEntrance equippedEntranceAsset equippedTassel equippedTasselAsset equippedBadge equippedBadges equippedChatBubble equippedChatBubbleAsset equippedVipId equippedSvipId equippedVipExpiresAt equippedSvipExpiresAt"
+                )
+                .lean();
+              const freshById = new Map<string, any>();
+              await Promise.all(
+                dbSeatUsers.map(async (du) => {
+                  const [idRes, vipExp] = await Promise.all([
+                    IdentityResolverService.resolveEffectiveIdentity(du),
+                    VipService.resolveVipExperience(du),
+                  ]);
+                  const fresh = {
+                    name: du.name || undefined,
+                    avatar: du.image || du.avatar || undefined,
+                    image: du.image || du.avatar || undefined,
+                    effectiveIdentity: idRes,
+                    nameEffect: idRes?.nameEffect || null,
+                    ...roomUserCosmetics(du, idRes, vipExp),
+                    equippedTag: du.equippedTag || null,
+                    equippedTagAsset: du.equippedTagAsset || null,
+                    equippedChatBubble: du.equippedChatBubble || null,
+                    equippedChatBubbleAsset: du.equippedChatBubbleAsset || null,
+                    equippedVipId: du.equippedVipId || null,
+                    equippedSvipId: du.equippedSvipId || null,
+                    isSvip: Boolean(du.isSvip || du.equippedSvipId || vipExp?.isSvip),
+                    svipLevel: du.svipLevel || (du.isSvip ? 1 : null),
+                  };
+                  if (du.userId) freshById.set(String(du.userId), fresh);
+                  if (du._id) freshById.set(String(du._id), fresh);
+                })
+              );
+              await withRoomSeatLock(roomId, async () => {
+                const latestState = await getVoiceRoomState(roomId);
+                if (!latestState || !Array.isArray(latestState.seats)) return;
+                let anyChanged = false;
+                latestState.seats = latestState.seats.map((seat) => {
+                  const sUser = seat.user as any;
+                  if (!sUser || String(sUser.userId || '') === String(userData.userId)) return seat;
+                  const patch = freshById.get(String(sUser.userId || '')) || freshById.get(String(sUser._id || sUser.id || ''));
+                  if (!patch) return seat;
+                  if (sUser.equippedFrame === patch.equippedFrame && sUser.avatar === patch.avatar && sUser.name === patch.name) {
+                    return seat;
+                  }
+                  anyChanged = true;
+                  return { ...seat, user: { ...sUser, ...patch } };
+                });
+                if (anyChanged) {
+                  if (latestState.seats[0]?.user) latestState.hostUser = latestState.seats[0].user;
+                  await saveVoiceRoomState(latestState);
+                  socket.emit("voice_room:seats_updated", { roomId, seats: latestState.seats });
+                }
+              });
+            }
+          }
+        } catch (bgErr: any) {
+          console.warn("[VoiceRoom] Background join reconciliation warning:", bgErr?.message || bgErr);
+        }
+      })();
 
       // Broadcast Entry Effect to the voice room and directly to joiner only when joining anew
       if (shouldBroadcastJoin && !isStealth && !isQuietResync) {
