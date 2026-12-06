@@ -1146,3 +1146,95 @@ export const quitCoinSellerRole = async (req: AuthRequest, res: Response) => {
     return sendResponse(res, 500, false, error.message || 'Failed to quit Coin Seller role');
   }
 };
+
+/**
+ * GET /api/coin-seller/public-sellers
+ * Authenticated user endpoint to view active verified offline coin sellers (when enabled in SystemConfig)
+ */
+export const getPublicOfflineCoinSellers = async (_req: AuthRequest, res: Response) => {
+  try {
+    const SystemConfig = (await import('../models/systemConfig.model')).default;
+    const config: any = await SystemConfig.findOne({ key: 'global_config' })
+      .select('isOfflineCoinEnabled')
+      .lean();
+    const enabled = config?.isOfflineCoinEnabled ?? true;
+
+    if (!enabled) {
+      return sendResponse(res, 200, true, 'Offline coin sellers disabled', {
+        enabled: false,
+        sellers: [],
+      });
+    }
+
+    const [sellers, profiles, orderStats] = await Promise.all([
+      User.find({
+        isDeleted: { $ne: true },
+        isBlocked: { $ne: true },
+        status: { $ne: 'Blocked' },
+        $or: [
+          { role: 'coinSeller' },
+          { isCoinSeller: true },
+          { 'appFeatures.coinSeller': true },
+        ],
+      })
+        .select('_id userId name image avatar sellerCoins role country customDisplayId isVerified')
+        .lean(),
+      CoinSellerProfile.find({}).select('userObjectId isActiveSeller sellerLevel').lean(),
+      SellerTransaction.aggregate([
+        {
+          $match: {
+            status: 'SUCCESS',
+            transactionType: { $in: ['USER_RECHARGE', 'SELLER_TRANSFER'] },
+          },
+        },
+        {
+          $group: {
+            _id: '$sellerObjectId',
+            totalOrders: { $sum: 1 },
+            totalSold: { $sum: '$diamonds' },
+          },
+        },
+      ]),
+    ]);
+
+    const profileMap = new Map(profiles.map((p: any) => [String(p.userObjectId), p]));
+    const orderMap = new Map(orderStats.map((o: any) => [String(o._id), o]));
+
+    const formatted = sellers
+      .filter((s: any) => {
+        const prof: any = profileMap.get(String(s._id));
+        return !prof || prof.isActiveSeller !== false;
+      })
+      .map((s: any) => {
+        const prof: any = profileMap.get(String(s._id));
+        const stats: any = orderMap.get(String(s._id));
+        return {
+          _id: String(s._id),
+          userId: s.userId,
+          customDisplayId: s.customDisplayId || null,
+          name: s.name || 'Coin Seller',
+          image: s.image || s.avatar || '',
+          avatar: s.avatar || s.image || '',
+          availableCoins: Number(s.sellerCoins || 0),
+          totalOrders: Number(stats?.totalOrders || 0),
+          totalSold: Number(stats?.totalSold || 0),
+          sellerLevel: prof?.sellerLevel || 'Verified Seller',
+          role: s.role || 'coinSeller',
+          country: s.country || null,
+          isVerified: Boolean(s.isVerified),
+        };
+      })
+      .sort((a, b) => {
+        if (b.availableCoins !== a.availableCoins) return b.availableCoins - a.availableCoins;
+        return b.totalOrders - a.totalOrders;
+      });
+
+    return sendResponse(res, 200, true, 'Offline coin sellers retrieved', {
+      enabled: true,
+      sellers: formatted,
+    });
+  } catch (error: any) {
+    console.error('Error fetching public offline coin sellers:', error);
+    return sendResponse(res, 500, false, error.message || 'Failed to fetch offline coin sellers');
+  }
+};

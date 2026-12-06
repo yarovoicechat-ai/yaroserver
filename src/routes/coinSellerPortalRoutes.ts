@@ -11,6 +11,7 @@ import {
   getCoinSellerRank,
   getCoinSellerCustomers,
   quitCoinSellerRole,
+  getPublicOfflineCoinSellers,
 } from '../controllers/coinSellerPortalController';
 
 const router = Router();
@@ -26,6 +27,10 @@ const requireCoinSellerAccess = (req: AuthRequest, res: Response, next: NextFunc
 };
 
 router.use(verifyToken);
+
+// Accessible to all signed-in app users when Offline Coin feature is enabled
+router.get('/public-sellers', getPublicOfflineCoinSellers);
+
 router.use(requireCoinSellerAccess);
 
 router.get('/overview', getCoinSellerOverview);

@@ -29,6 +29,7 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
       isDailyTaskEnabled: config?.isDailyTaskEnabled ?? true,
       isChangeAgencyEnabled: config?.isChangeAgencyEnabled ?? true,
       isBecomeAgencyEnabled: config?.isBecomeAgencyEnabled ?? true,
+      isOfflineCoinEnabled: config?.isOfflineCoinEnabled ?? true,
       maintenanceMode: config?.maintenanceMode ?? false,
       storeCategories: config?.storeCategories || [],
       defaultSeatMicImage: config?.defaultSeatMicImage || '',
@@ -55,7 +56,7 @@ export const updateAppConfig = async (req: Request, res: Response) => {
   try {
     const {
       isFamilyEnabled, isCpEnabled, isInviteEarnEnabled, isDailyTaskEnabled,
-      isChangeAgencyEnabled, isBecomeAgencyEnabled,
+      isChangeAgencyEnabled, isBecomeAgencyEnabled, isOfflineCoinEnabled,
       maintenanceMode, metadata, feature, enabled,
       defaultSeatMicImage, defaultSeatLockImage, defaultRoomThemeImage,
       seatMicOptions, seatLockOptions, roomThemeOptions,
@@ -76,12 +77,16 @@ export const updateAppConfig = async (req: Request, res: Response) => {
     if (feature === 'becomeAgency' || feature === 'isBecomeAgencyEnabled') {
       update.isBecomeAgencyEnabled = Boolean(enabled);
     }
+    if (feature === 'offlineCoin' || feature === 'offlineCoins' || feature === 'isOfflineCoinEnabled') {
+      update.isOfflineCoinEnabled = Boolean(enabled);
+    }
     if (isFamilyEnabled !== undefined) update.isFamilyEnabled = Boolean(isFamilyEnabled);
     if (isCpEnabled !== undefined) update.isCpEnabled = Boolean(isCpEnabled);
     if (isInviteEarnEnabled !== undefined) update.isInviteEarnEnabled = Boolean(isInviteEarnEnabled);
     if (isDailyTaskEnabled !== undefined) update.isDailyTaskEnabled = Boolean(isDailyTaskEnabled);
     if (isChangeAgencyEnabled !== undefined) update.isChangeAgencyEnabled = Boolean(isChangeAgencyEnabled);
     if (isBecomeAgencyEnabled !== undefined) update.isBecomeAgencyEnabled = Boolean(isBecomeAgencyEnabled);
+    if (isOfflineCoinEnabled !== undefined) update.isOfflineCoinEnabled = Boolean(isOfflineCoinEnabled);
     if (maintenanceMode !== undefined) update.maintenanceMode = Boolean(maintenanceMode);
     if (defaultSeatMicImage !== undefined) update.defaultSeatMicImage = String(defaultSeatMicImage);
     if (defaultSeatLockImage !== undefined) update.defaultSeatLockImage = String(defaultSeatLockImage);

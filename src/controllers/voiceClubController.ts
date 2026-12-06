@@ -194,12 +194,33 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
     sortedRooms.forEach((r: any) => {
       const originalIdx = rooms.findIndex((orig: any) => String(orig._id) === String(r._id));
       let onlineCount = 0;
+      const participantAvatars: string[] = [];
+      const seenAvatarUrls = new Set<string>();
+      const pushAvatar = (rawUrl: any) => {
+        const url = String(rawUrl || '').trim();
+        if (!url || seenAvatarUrls.has(url)) return;
+        seenAvatarUrls.add(url);
+        participantAvatars.push(url);
+      };
       const rawState = originalIdx >= 0 ? redisStates[originalIdx] : null;
       if (rawState) {
         try {
           const parsed = JSON.parse(rawState);
+          if (Array.isArray(parsed?.seats)) {
+            parsed.seats.forEach((seat: any) => {
+              if (seat?.user) {
+                pushAvatar(seat.user.avatar || seat.user.image || seat.user.profilePic);
+              }
+            });
+          }
           if (parsed?.onlineUsers && typeof parsed.onlineUsers === 'object') {
-            onlineCount = Object.keys(parsed.onlineUsers).length;
+            const onlineEntries = Object.values(parsed.onlineUsers) as any[];
+            onlineCount = onlineEntries.length;
+            onlineEntries.forEach((u: any) => {
+              if (participantAvatars.length < 8) {
+                pushAvatar(u?.avatar || u?.image || u?.profilePic);
+              }
+            });
           }
         } catch (_) {}
       }
@@ -278,6 +299,8 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
         flag: owner.country?.flag || (r as any).flag || '🇮🇳',
         ownerId: owner._id,
         coverImage: r.coverImage || owner.image || owner.avatar || '',
+        hostAvatar: owner.image || owner.avatar || '',
+        participantAvatars: participantAvatars.slice(0, 8),
         onlineCount: String(onlineCount),
         category: r.category || 'Chat 💬',
         mode: r.mode || 'Public',

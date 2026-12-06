@@ -112,37 +112,119 @@ router.get(
 router.get(
   "/ranking",
   wrap(async (req: AuthRequest, res: any) => {
-    const metric = String(req.query.type || "diamonds");
+    const metric = String(req.query.type || "coins").toLowerCase();
     const days =
       req.query.range === "monthly" ? 30 : req.query.range === "weekly" ? 7 : 1;
     const since = new Date(Date.now() - days * 86400000);
-    const isRoom = metric === "rooms";
-    const rows = await (isRoom ? LiveBroadcast : GiftTransaction).aggregate([
+    const isRoom = metric === "rooms" || metric === "room";
+
+    if (isRoom) {
+      const { Room } = await import("../models/room.model");
+      // Primary Room heat from gifts sent inside rooms in period, merged with LiveBroadcast & top Rooms
+      const roomGifts = await GiftTransaction.aggregate([
+        {
+          $match: {
+            createdAt: { $gte: since },
+            status: { $in: ["SUCCESS", "COMPLETED"] },
+            roomId: { $exists: true, $ne: "" },
+          },
+        },
+        {
+          $group: {
+            _id: "$roomId",
+            score: { $sum: { $ifNull: ["$totalDiamonds", "$totalPrice"] } },
+          },
+        },
+        { $match: { score: { $gt: 0 } } },
+        { $sort: { score: -1 } },
+        { $limit: 50 },
+      ]);
+
+      const giftRoomKeys = roomGifts.map((g: any) => String(g._id));
+      const matchedRooms = await Room.find({
+        isBanned: { $ne: true },
+        isDeleted: { $ne: true },
+        ...(giftRoomKeys.length > 0 ? { channelName: { $in: giftRoomKeys } } : { isActive: true }),
+      })
+        .populate("ownerId", "name image avatar userId level wealthLevel charmLevel role")
+        .sort({ hotness: -1, updatedAt: -1 })
+        .limit(50)
+        .lean();
+
+      const giftScoreMap = new Map(roomGifts.map((g: any) => [String(g._id), Number(g.score || 0)]));
+      let combined: any[] = matchedRooms.map((r: any) => {
+        const owner = (r.ownerId as any) || {};
+        const giftScore = giftScoreMap.get(String(r.channelName)) || 0;
+        const score = giftScore > 0 ? giftScore : Number(r.hotness || 0);
+        return {
+          id: String(r.channelName || r._id),
+          roomId: String(r.channelName || r._id),
+          name: r.title || owner.name || "Party Room",
+          image: r.coverImage || owner.image || owner.avatar || null,
+          avatar: r.coverImage || owner.avatar || owner.image || null,
+          userId: owner.userId || null,
+          level: Number(owner.wealthLevel || owner.level || 1),
+          wealthLevel: Number(owner.wealthLevel || owner.level || 1),
+          charmLevel: Number(owner.charmLevel || owner.level || 1),
+          role: owner.role || "user",
+          [metric]: score,
+          score,
+        };
+      });
+
+      // Fallback to active rooms sorted by hotness if gift-tagged rooms list is empty
+      if (combined.length === 0) {
+        const fallbackRooms = await Room.find({ isBanned: { $ne: true }, isDeleted: { $ne: true }, isActive: true })
+          .populate("ownerId", "name image avatar userId level wealthLevel charmLevel role")
+          .sort({ hotness: -1, isOfficialPinned: -1, updatedAt: -1 })
+          .limit(30)
+          .lean();
+        combined = fallbackRooms
+          .filter((r: any) => Number(r.hotness || 0) > 0 || Boolean(r.isOfficialPinned))
+          .map((r: any, idx: number) => {
+            const owner = (r.ownerId as any) || {};
+            const score = Number(r.hotness || 0) > 0 ? Number(r.hotness) : Math.max(1, 30 - idx);
+            return {
+              id: String(r.channelName || r._id),
+              roomId: String(r.channelName || r._id),
+              name: r.title || owner.name || "Party Room",
+              image: r.coverImage || owner.image || owner.avatar || null,
+              avatar: r.coverImage || owner.avatar || owner.image || null,
+              userId: owner.userId || null,
+              level: Number(owner.wealthLevel || owner.level || 1),
+              wealthLevel: Number(owner.wealthLevel || owner.level || 1),
+              charmLevel: Number(owner.charmLevel || owner.level || 1),
+              role: owner.role || "user",
+              [metric]: score,
+              score,
+            };
+          });
+      }
+
+      combined.sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
+      return res.json({ success: true, data: combined });
+    }
+
+    // Wealth ('coins') = Top Spenders/Gifters ($senderId); Charm ('beans') = Top Receivers/Hosts ($receiverId)
+    const isCharm = metric === "beans" || metric === "charm";
+    const rows = await GiftTransaction.aggregate([
       {
-        $match: isRoom
-          ? { createdAt: { $gte: since } }
-          : {
-              createdAt: { $gte: since },
-              status: { $in: ["SUCCESS", "COMPLETED"] },
-            },
+        $match: {
+          createdAt: { $gte: since },
+          status: { $in: ["SUCCESS", "COMPLETED"] },
+        },
       },
       {
         $group: {
-          _id: isRoom
-            ? "$host"
-            : metric === "coins"
-            ? "$receiverId"
-            : "$senderId",
+          _id: isCharm ? "$receiverId" : "$senderId",
           score: {
-            $sum: isRoom
-              ? 1
-              : metric === "coins"
-              ? { $ifNull: ["$hostEarning", 0] }
+            $sum: isCharm
+              ? { $ifNull: ["$hostEarning", { $ifNull: ["$totalDiamonds", "$totalPrice"] }] }
               : { $ifNull: ["$totalDiamonds", "$totalPrice"] },
           },
         },
       },
-      { $match: { score: { $gt: 0 } } },
+      { $match: { _id: { $ne: null }, score: { $gt: 0 } } },
       { $sort: { score: -1, _id: 1 } },
       { $limit: 50 },
       {
@@ -187,7 +269,7 @@ router.get(
       success: true,
       data: rows.map((row: any) => ({
         id: String(row._id),
-        name: row.name || 'Yaro User',
+        name: row.name || "Yaro User",
         image: row.image || row.avatar || null,
         avatar: row.avatar || row.image || null,
         userId: row.userId || null,
@@ -202,7 +284,7 @@ router.get(
         equippedSvipId: row.equippedSvipId || null,
         equippedTag: row.equippedTag || row.equippedEntryTag || null,
         equippedTagAsset: row.equippedTagAsset || null,
-        role: row.role || 'user',
+        role: row.role || "user",
         [metric]: row.score,
       })),
     });

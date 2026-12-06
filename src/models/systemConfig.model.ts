@@ -8,6 +8,7 @@ export interface ISystemConfig extends Document {
   isDailyTaskEnabled: boolean;
   isChangeAgencyEnabled: boolean;
   isBecomeAgencyEnabled: boolean;
+  isOfflineCoinEnabled: boolean;
   storeCategories: string[];
   maintenanceMode: boolean;
   metadata?: Record<string, any>;
@@ -49,6 +50,7 @@ const SystemConfigSchema = new Schema<ISystemConfig>(
     isDailyTaskEnabled: { type: Boolean, default: true },
     isChangeAgencyEnabled: { type: Boolean, default: true },
     isBecomeAgencyEnabled: { type: Boolean, default: true },
+    isOfflineCoinEnabled: { type: Boolean, default: true },
     storeCategories: {
       type: [String],
       default: [
