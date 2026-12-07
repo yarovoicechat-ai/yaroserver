@@ -4,7 +4,7 @@ const DISALLOWED_EXTENSIONS = new Set([
   '.html', '.htm', '.svg'
 ]);
 
-const ALLOWED_IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const ALLOWED_IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
 
 export interface AvatarValidationResult {
   valid: boolean;
@@ -15,7 +15,7 @@ export interface AvatarValidationResult {
 /**
  * Validates avatar string input for security, allowed extensions, and supported formats.
  * Enforces:
- * - Allowed formats: JPG, JPEG, PNG, WEBP (and trusted Cloudinary assets)
+ * - Allowed formats: JPG, JPEG, PNG, WEBP, GIF (and trusted Cloudinary assets)
  * - Strict prohibition of executable or script payloads
  * - Max URL length
  */
@@ -67,9 +67,10 @@ export function validateAvatarSecurity(input: unknown): AvatarValidationResult {
       lower.startsWith('data:image/jpeg') ||
       lower.startsWith('data:image/jpg') ||
       lower.startsWith('data:image/png') ||
-      lower.startsWith('data:image/webp');
+      lower.startsWith('data:image/webp') ||
+      lower.startsWith('data:image/gif');
     if (!isAllowedDataUri) {
-      return { valid: false, error: 'Only JPG, JPEG, PNG and WEBP data URIs are allowed' };
+      return { valid: false, error: 'Only JPG, JPEG, PNG, WEBP and GIF data URIs are allowed' };
     }
     return { valid: true, cleanAvatar };
   }
@@ -88,7 +89,7 @@ export function validateAvatarSecurity(input: unknown): AvatarValidationResult {
     Array.from(ALLOWED_IMAGE_EXTENSIONS).some(ext => filename.endsWith(ext) || pathname.endsWith(ext));
 
   if (!hasAllowedExt && !isCloudinary) {
-    return { valid: false, error: 'Avatar format not supported. Allowed formats: JPG, JPEG, PNG, WEBP' };
+    return { valid: false, error: 'Avatar format not supported. Allowed formats: JPG, JPEG, PNG, WEBP, GIF' };
   }
 
   return { valid: true, cleanAvatar };

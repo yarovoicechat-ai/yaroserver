@@ -26,6 +26,12 @@ describe('Avatar Verification Removal & Withdrawal Verification Protection Suite
       assert.strictEqual(res.valid, true);
     });
 
+    test('4b. Accepts valid GIF image URL and GIF data URI', () => {
+      assert.strictEqual(validateAvatarSecurity('https://api.yaroapp.in/uploads/avatars/avatar-101.gif').valid, true);
+      assert.strictEqual(validateAvatarSecurity('https://res.cloudinary.com/yaro/image/upload/v123/avatar.gif').valid, true);
+      assert.strictEqual(validateAvatarSecurity('data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=').valid, true);
+    });
+
     test('5. Accepts valid Cloudinary URL with parameters', () => {
       const res = validateAvatarSecurity('https://res.cloudinary.com/demo/image/upload/c_fill,h_150,w_150/sample.jpg');
       assert.strictEqual(res.valid, true);

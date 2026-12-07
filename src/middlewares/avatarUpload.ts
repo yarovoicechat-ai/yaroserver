@@ -15,7 +15,8 @@ const storage = multer.diskStorage({
   filename: (req: any, file, cb) => {
     let ext = path.extname(file.originalname || "").toLowerCase();
     if (!allowedExtensions.has(ext)) {
-      ext = file.mimetype.includes("png") ? ".png" : file.mimetype.includes("webp") ? ".webp" : ".jpg";
+      const mime = (file.mimetype || "").toLowerCase();
+      ext = mime.includes("gif") ? ".gif" : mime.includes("png") ? ".png" : mime.includes("webp") ? ".webp" : ".jpg";
     }
     const userId = req.user?.userId || "user";
     const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e4)}`;
@@ -23,12 +24,13 @@ const storage = multer.diskStorage({
   },
 });
 
-const allowedExtensions = new Set([".jpg", ".jpeg", ".png", ".webp", ""]);
+const allowedExtensions = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ""]);
 const allowedMimeTypes = new Set([
   "image/jpeg",
   "image/jpg",
   "image/png",
   "image/webp",
+  "image/gif",
   "image/pjpeg",
   "application/octet-stream",
 ]);
@@ -51,7 +53,7 @@ const fileFilter = (_req: any, file: Express.Multer.File, cb: multer.FileFilterC
   if (isValidMime && isValidExt) {
     cb(null, true);
   } else {
-    cb(new Error(`Invalid image file format (${mime || ext}). Allowed formats: JPG, JPEG, PNG, WEBP`));
+    cb(new Error(`Invalid image file format (${mime || ext}). Allowed formats: JPG, JPEG, PNG, WEBP, GIF`));
   }
 };
 
