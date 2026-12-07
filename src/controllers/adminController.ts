@@ -18,6 +18,7 @@ import Conversation from '../models/conversation.model';
 import { Room } from '../models/room.model';
 import redis from '../configs/redisConfig';
 import { checkIdTaken } from './uniqueIdRequest.controller';
+import { anonymizeSoftDeletedUser } from '../utils/accountScope';
 
 // initialize super admin (seeding logic called on startup)
 export const initializeSuperAdmin = async (): Promise<void> => {
@@ -241,6 +242,7 @@ export const deleteAdmin = async (req: AuthRequest, res: Response) => {
     const admin = await User.findOne(query);
     if (!admin) return sendResponse(res, 404, false, 'Admin not found');
 
+    anonymizeSoftDeletedUser(admin);
     admin.isDeleted = true;
     await admin.save();
 

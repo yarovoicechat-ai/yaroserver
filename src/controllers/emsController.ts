@@ -1,6 +1,11 @@
 import { deriveHiringScope, validateManagerDocuments } from '../utils/hiringScope';
 import { generateApplicantPassword, generateStrongPassword } from '../utils/applicantPassword';
-import { isAppRole, isPanelRole, getAccountRoleScope } from '../utils/accountScope';
+import {
+  isAppRole,
+  isPanelRole,
+  getAccountRoleScope,
+  anonymizeSoftDeletedUser,
+} from '../utils/accountScope';
 import { invitationSponsor } from '../team/approval';
 import { Response, NextFunction } from 'express';
 import { AuthRequest } from '../middlewares/authorize.middleware';
@@ -1939,6 +1944,97 @@ export const finalizeUserApproval = async (
     });
   }
 
+  const applyPanelAccountUpdate = async (target: any, linkAppUserId?: string) => {
+    const protectedRoles = ['superAdmin', 'owner', 'admin'];
+    const wasDeleted = Boolean(target.isDeleted || target.status === 'Deleted');
+    if (wasDeleted || !protectedRoles.includes((target.role as string) || '') || target.role === targetRole) {
+      target.role = targetRole as any;
+    }
+    const scope = getAccountRoleScope(targetRole);
+    if (userEmail && userEmail !== target.email) {
+      const emailHolder = await User.findOne({ email: userEmail, role: { $in: scope } });
+      if (emailHolder && String(emailHolder._id) !== String(target._id) && (emailHolder.isDeleted || emailHolder.status === 'Deleted')) {
+        anonymizeSoftDeletedUser(emailHolder);
+        await emailHolder.save();
+      }
+    }
+    if (userPhone && userPhone !== target.phoneNumber) {
+      const phoneHolder = await User.findOne({ phoneNumber: userPhone, role: { $in: scope } });
+      if (phoneHolder && String(phoneHolder._id) !== String(target._id) && (phoneHolder.isDeleted || phoneHolder.status === 'Deleted')) {
+        anonymizeSoftDeletedUser(phoneHolder);
+        await phoneHolder.save();
+      }
+    }
+    target.name = userName || target.name;
+    if (userEmail) target.email = userEmail;
+    if (userPhone) target.phoneNumber = userPhone;
+    target.password = hashedPassword;
+    target.isActive = true;
+    target.status = 'Active';
+    target.isBlocked = false;
+    target.isDeleted = false;
+    target.emailVerified = true;
+    target.phoneVerified = true;
+    if (linkAppUserId) target.yaroId = linkAppUserId;
+    if (audioRecordingUrl) target.audio = audioRecordingUrl;
+    if (targetRole === 'host') {
+      if (!target.faceVerificationStatus) target.faceVerificationStatus = 'NOT_SUBMITTED';
+      if (!target.kycVerificationStatus) target.kycVerificationStatus = 'NOT_SUBMITTED';
+      if (!target.gender || target.gender === 'other') target.gender = (data.gender || 'female') as any;
+    }
+    if (employeeCode && (!target.employeeCode || wasDeleted)) target.employeeCode = employeeCode;
+    if (roleCode && (!target.specialCode || wasDeleted)) target.specialCode = roleCode;
+    if (meethiId && (!target.meethiId || wasDeleted)) target.meethiId = meethiId;
+    if (referralCode && (!target.referralCode || wasDeleted)) target.referralCode = referralCode;
+    if (referralLink && (!target.referralLink || wasDeleted)) target.referralLink = referralLink;
+    if (loginUrl) target.loginUrl = loginUrl;
+    if (parentId) target.parentId = parentId;
+    if (parentRole) target.parentRole = parentRole;
+    if (ownerId) target.ownerId = ownerId;
+    if (operatorId) target.operatorId = operatorId;
+    if (countryManagerId) target.countryManagerId = countryManagerId;
+    if (stateManagerId) target.stateManagerId = stateManagerId;
+    if (superAdminId) target.superAdminId = superAdminId;
+    if (adminId) target.adminId = adminId;
+    if (bdLeaderId) target.bdLeaderId = bdLeaderId;
+    if (bdId) target.bdId = bdId;
+    if (agencyId) target.agencyId = agencyId;
+    if (userHierarchyPath) target.hierarchyPath = userHierarchyPath;
+    target.hiringScope = inheritedHiringScope;
+    target.emsRequestId = (requestObj as any)._id;
+    await target.save();
+    return target;
+  };
+
+  const resolveScopedAccount = async (scopeRole: string, excludeId?: any) => {
+    const scope = getAccountRoleScope(scopeRole);
+    const byEmail = userEmail
+      ? await User.findOne({ email: userEmail, role: { $in: scope } })
+      : null;
+    const byPhone = userPhone
+      ? await User.findOne({ phoneNumber: userPhone, role: { $in: scope } })
+      : null;
+
+    let primary = byEmail || byPhone;
+    if (byEmail && byPhone && String(byEmail._id) !== String(byPhone._id)) {
+      const emailDeleted = Boolean(byEmail.isDeleted || byEmail.status === 'Deleted');
+      const phoneDeleted = Boolean(byPhone.isDeleted || byPhone.status === 'Deleted');
+      if (phoneDeleted) {
+        anonymizeSoftDeletedUser(byPhone);
+        await byPhone.save();
+        primary = byEmail;
+      } else if (emailDeleted) {
+        anonymizeSoftDeletedUser(byEmail);
+        await byEmail.save();
+        primary = byPhone;
+      }
+    }
+    if (primary && excludeId && String(primary._id) === String(excludeId)) {
+      return primary;
+    }
+    return primary;
+  };
+
   // Separation of App account vs Panel account:
   // If targetRole is a Panel role (operator, admin, superAdmin, etc.) and existingUser is an App user (user, host):
   // DO NOT overwrite the App user's role! The App account keeps its role ('user'/'host') and balances (diamonds/coins).
@@ -1954,27 +2050,12 @@ export const finalizeUserApproval = async (
     if (userHierarchyPath) existingUser.hierarchyPath = userHierarchyPath;
     await existingUser.save();
 
-    // 2. Check if a dedicated Panel User already exists for this email and role
-    let panelUser = await User.findOne({
-      email: userEmail,
-      role: targetRole,
-      isDeleted: false
-    });
+    // 2. Reuse any existing or soft-deleted Panel User across panel roles to prevent E11000 unique collisions
+    const linkedYaroId = String(existingUser.userId || rawTargetYaroId);
+    const panelUser = await resolveScopedAccount(targetRole);
 
     if (panelUser) {
-      panelUser.password = hashedPassword;
-      panelUser.isActive = true;
-      panelUser.status = 'Active';
-      panelUser.isBlocked = false;
-      panelUser.yaroId = String(existingUser.userId || rawTargetYaroId);
-      if (employeeCode) panelUser.employeeCode = employeeCode;
-      if (roleCode) panelUser.specialCode = roleCode;
-      if (loginUrl) panelUser.loginUrl = loginUrl;
-      if (referralCode) panelUser.referralCode = referralCode;
-      if (referralLink) panelUser.referralLink = referralLink;
-      panelUser.emsRequestId = (requestObj as any)._id;
-      await panelUser.save();
-      newUser = panelUser;
+      newUser = await applyPanelAccountUpdate(panelUser, linkedYaroId);
     } else {
       newUser = await User.create({
         userId: newUserId,
@@ -1983,7 +2064,7 @@ export const finalizeUserApproval = async (
         phoneNumber: userPhone,
         password: hashedPassword,
         role: targetRole,
-        yaroId: String(existingUser.userId || rawTargetYaroId),
+        yaroId: linkedYaroId,
         gender: data.gender || 'other',
         emailVerified: true,
         phoneVerified: true,
@@ -2025,43 +2106,13 @@ export const finalizeUserApproval = async (
       });
     }
   } else if (existingUser) {
-    const protectedRoles = ['superAdmin', 'owner', 'admin'];
-    if (!protectedRoles.includes((existingUser.role as string) || '') || existingUser.role === targetRole) {
-      existingUser.role = targetRole as any;
-    }
-    existingUser.password = hashedPassword;
-    existingUser.isActive = true;
-    existingUser.status = 'Active';
-    existingUser.isBlocked = false;
-    existingUser.isDeleted = false;
-    existingUser.emailVerified = true;
-    existingUser.phoneVerified = true;
-    if (audioRecordingUrl) existingUser.audio = audioRecordingUrl;
-    if (targetRole === 'host') {
-      if (!existingUser.faceVerificationStatus) existingUser.faceVerificationStatus = 'NOT_SUBMITTED';
-      if (!existingUser.kycVerificationStatus) existingUser.kycVerificationStatus = 'NOT_SUBMITTED';
-      if (!existingUser.gender || existingUser.gender === 'other') existingUser.gender = (data.gender || 'female') as any;
-    }
-    if (employeeCode && !existingUser.employeeCode) existingUser.employeeCode = employeeCode;
-    if (roleCode && !existingUser.specialCode) existingUser.specialCode = roleCode;
-    if (meethiId && !existingUser.meethiId) existingUser.meethiId = meethiId;
-    if (referralCode && !existingUser.referralCode) existingUser.referralCode = referralCode;
-    if (referralLink && !existingUser.referralLink) existingUser.referralLink = referralLink;
-    if (loginUrl) existingUser.loginUrl = loginUrl;
-    if (agencyId) existingUser.agencyId = agencyId;
-    if (bdId) existingUser.bdId = bdId;
-    if (bdLeaderId) existingUser.bdLeaderId = bdLeaderId;
-    if (ownerId) existingUser.ownerId = ownerId;
-    if (operatorId) existingUser.operatorId = operatorId;
-    if (adminId) existingUser.adminId = adminId;
-    if (superAdminId) existingUser.superAdminId = superAdminId;
-    if (userHierarchyPath) existingUser.hierarchyPath = userHierarchyPath;
-    existingUser.hiringScope = inheritedHiringScope;
-    existingUser.emsRequestId = (requestObj as any)._id;
-    await existingUser.save();
-    newUser = existingUser;
+    newUser = await applyPanelAccountUpdate(existingUser);
   } else {
-    newUser = await User.create({
+    const scopedMatch = await resolveScopedAccount(targetRole);
+    if (scopedMatch) {
+      newUser = await applyPanelAccountUpdate(scopedMatch);
+    } else {
+      newUser = await User.create({
       userId: newUserId,
       name: userName,
       email: userEmail,
@@ -2103,13 +2154,14 @@ export const finalizeUserApproval = async (
       documents: Array.isArray(data.documents)
         ? data.documents.map((d: any) => (typeof d === 'string' ? d : (d?.url || d?.uri || JSON.stringify(d)))).filter(Boolean)
         : (data.documents ? [typeof data.documents === 'string' ? data.documents : (data.documents.url || JSON.stringify(data.documents))] : []),
-      sourceForm: requestType,
-      device: {
-        createdDeviceId: 'EMS_PORTAL',
-        currentDeviceId: '',
-        loggedInDeviceIds: [],
-      },
-    });
+        sourceForm: requestType,
+        device: {
+          createdDeviceId: 'EMS_PORTAL',
+          currentDeviceId: '',
+          loggedInDeviceIds: [],
+        },
+      });
+    }
   }
 
   if (targetRole === 'host' && newUser) {

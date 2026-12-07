@@ -2,6 +2,7 @@ import { deriveHiringScope, validateManagerDocuments } from '../utils/hiringScop
 import { User } from "../models/user.model";
 import { UserRole } from "../constants/user";
 import { generateUniqueId } from "../utils/generator";
+import { anonymizeSoftDeletedUser, getAccountRoleScope } from "../utils/accountScope";
 
 const normalizeRole = (role: string) => {
   const value = (role || "").toLowerCase();
@@ -63,11 +64,25 @@ export const getAccessibleUserFilter = async (reqUser: any, baseFilter: any = {}
 export const createUserFromPublicForm = async (payload: any, formType: string) => {
   const role = normalizeRole(formType === "employee" ? payload.role || "admin" : formType);
   const name = payload.name?.trim();
-  const email = payload.email?.trim();
+  const email = payload.email?.trim().toLowerCase();
   const phoneNumber = payload.phoneNumber?.trim();
 
   if (!name || (!email && !phoneNumber)) {
     throw new Error("Name and email/phone are required");
+  }
+
+  const scope = getAccountRoleScope(role);
+  for (const [field, value] of [['email', email], ['phoneNumber', phoneNumber]] as const) {
+    if (!value) continue;
+    const existing = await User.findOne({ [field]: value, role: { $in: scope } });
+    if (existing) {
+      if (existing.isDeleted || existing.status === 'Deleted') {
+        anonymizeSoftDeletedUser(existing);
+        await existing.save();
+      } else {
+        throw new Error(`${field === 'email' ? 'Email' : 'Phone number'} is already registered in this account scope`);
+      }
+    }
   }
 
   let seniorUser: any = null;

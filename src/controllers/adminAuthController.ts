@@ -1,7 +1,9 @@
 import { deriveHiringScope, validateManagerDocuments } from '../utils/hiringScope';
 import { Request, Response, NextFunction } from 'express';
 import { User } from '../models/user.model';
+import { Room } from '../models/room.model';
 import { Request as RequestModel } from '../models/request.model';
+import { isRoomIdAvailable } from '../utils/roomIdGenerator';
 import sendResponse from '../utils/reponse';
 import AppError from '../utils/errorHandler';
 import { Logger } from '../utils/logger';
@@ -565,7 +567,7 @@ const canCreate: Record<string, string[]> = {
     'bd-leader': ['bd', 'agency', 'host', 'customerSupport'],
     bdleader: ['bd', 'agency', 'host', 'customerSupport'],
     bd: ['agency', 'host', 'customerSupport'],
-    admin:      ['bdLeader', 'bd', 'agency', 'coinSeller', 'customerSupport', 'host'],
+    admin:      ['admin', 'bdLeader', 'bd', 'agency', 'coinSeller', 'customerSupport', 'host'],
     agency:     ['host'],
 };
 
@@ -995,6 +997,8 @@ export const createMockUser = async (req: AuthRequest, res: Response) => {
             coins = 10000,
             email,
             customUserId,
+            customRoomId,
+            roomId,
             image,
             country = { name: 'India', code: 'IN', flag: '🇮🇳' },
         } = req.body;
@@ -1078,6 +1082,14 @@ export const createMockUser = async (req: AuthRequest, res: Response) => {
             assignedUserId = await generateUniqueId();
         }
 
+        const cleanRoomId = String(customRoomId || roomId || '').trim();
+        if (cleanRoomId) {
+            const roomCheck = await isRoomIdAvailable(cleanRoomId);
+            if (!roomCheck.available) {
+                return sendResponse(res, 409, false, roomCheck.reason || `Room ID ${cleanRoomId} is not available.`);
+            }
+        }
+
         const hashedPassword = await generateSecureHash(String(password).trim());
         const validGender = ['male', 'female', 'other'].includes(String(gender).toLowerCase())
             ? (String(gender).toLowerCase() as any)
@@ -1121,15 +1133,31 @@ export const createMockUser = async (req: AuthRequest, res: Response) => {
 
         await newUser.save();
 
+        if (cleanRoomId) {
+            await Room.create({
+                title: `${newUser.name}'s Room`,
+                channelName: cleanRoomId,
+                ownerId: newUser._id,
+                category: 'Chat 💬',
+                seatCount: 8,
+                coverImage: newUser.image,
+                isCustomId: true,
+                isActive: true,
+                isArchived: false,
+            });
+        }
+
         const userObj = newUser.toObject();
         delete userObj.password;
 
         return sendResponse(res, 201, true, `${isTestAccount ? 'Test ID' : 'Fake ID'} created successfully. Can login directly with phone and password.`, {
             ...userObj,
+            ...(cleanRoomId ? { roomId: cleanRoomId } : {}),
             loginCredentials: {
                 phoneNumber: normalizedPhone,
                 rawPhoneNumber: rawPhone,
                 userId: assignedUserId,
+                ...(cleanRoomId ? { roomId: cleanRoomId } : {}),
                 password: String(password).trim(),
             }
         });

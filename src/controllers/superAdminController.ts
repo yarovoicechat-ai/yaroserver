@@ -9,6 +9,7 @@ import { generateToken, generateUniqueId } from '../utils/generator';
 import { generateSpecialCode, generateStrongPassword, logActivity } from './emsController';
 import mongoose from 'mongoose';
 import { HierarchyScopeService } from '../utils/hierarchyScope';
+import { anonymizeSoftDeletedUser } from '../utils/accountScope';
 
 // ─── GET: Super Admin List with aggregations ──────────────────────────────────
 export const listSuperAdmins = async (req: AuthRequest, res: Response) => {
@@ -194,6 +195,7 @@ export const deleteSuperAdmin = async (req: AuthRequest, res: Response) => {
     const superAdmin = await User.findOne(query);
     if (!superAdmin) return sendResponse(res, 404, false, 'Super Admin not found');
 
+    anonymizeSoftDeletedUser(superAdmin);
     superAdmin.isDeleted = true;
     await superAdmin.save();
 

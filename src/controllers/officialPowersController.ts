@@ -14,6 +14,8 @@ const parseAppUserId = (value: unknown): number | null => {
 export interface OfficialPowersPayload {
   canBanRoom?: boolean;
   canBanUser?: boolean;
+  canBanDevice?: boolean;
+  canManageAdmins?: boolean;
   canGhostEntry?: boolean;
   canBypassRoomLock?: boolean;
   canKickAnyUser?: boolean;
@@ -38,6 +40,8 @@ export const listOfficialPowerUsers = async (_req: Request, res: Response) => {
         { isGlobalRoomManager: true },
         { 'officialPowers.canBanRoom': true },
         { 'officialPowers.canBanUser': true },
+        { 'officialPowers.canBanDevice': true },
+        { 'officialPowers.canManageAdmins': true },
         { 'officialPowers.canGhostEntry': true },
         { 'officialPowers.canKickAnyUser': true },
         { 'officialPowers.canMuteAnyUser': true },
@@ -145,6 +149,8 @@ export const setOfficialPowers = async (req: Request, res: Response) => {
     const updatedPowers: any = {
       canBanRoom: fullPower || Boolean(powers.canBanRoom),
       canBanUser: fullPower || Boolean(powers.canBanUser),
+      canBanDevice: fullPower || Boolean(powers.canBanDevice),
+      canManageAdmins: fullPower || Boolean(powers.canManageAdmins),
       canGhostEntry: fullPower || Boolean(powers.canGhostEntry),
       canBypassRoomLock: fullPower || Boolean(powers.canBypassRoomLock || powers.canGhostEntry),
       canKickAnyUser: fullPower || Boolean(powers.canKickAnyUser),
@@ -221,6 +227,8 @@ export const revokeAllOfficialPowers = async (req: Request, res: Response) => {
           officialPowers: {
             canBanRoom: false,
             canBanUser: false,
+            canBanDevice: false,
+            canManageAdmins: false,
             canGhostEntry: false,
             canBypassRoomLock: false,
             canKickAnyUser: false,

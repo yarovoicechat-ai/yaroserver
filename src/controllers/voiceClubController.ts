@@ -529,6 +529,7 @@ export const getMyVoiceRoom = async (req: any, res: Response) => {
         room: {
           id: canonicalRoomId,
           roomId: canonicalRoomId,
+          channelName: canonicalRoomId,
           uniqueId: (room as any).uniqueId || canonicalRoomId,
           displayRoomId: canonicalRoomId,
           legacyId: (room as any).legacyId || null,
@@ -706,6 +707,7 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
     const formatted = {
       id: room.channelName,
       roomId: room.channelName,
+      channelName: room.channelName,
       title: room.title,
       about: (room as any).about || '',
       hostName: user.name || 'You',

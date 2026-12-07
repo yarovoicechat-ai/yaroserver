@@ -144,6 +144,8 @@ const userSchema = new Schema<UserInterface>(
     officialPowers: {
       canBanRoom: { type: Boolean, default: false },
       canBanUser: { type: Boolean, default: false },
+      canBanDevice: { type: Boolean, default: false },
+      canManageAdmins: { type: Boolean, default: false },
       canGhostEntry: { type: Boolean, default: false },
       canBypassRoomLock: { type: Boolean, default: false },
       canKickAnyUser: { type: Boolean, default: false },

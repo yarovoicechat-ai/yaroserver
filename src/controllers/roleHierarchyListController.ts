@@ -6,6 +6,7 @@ import { AuthRequest } from '../middlewares/authorize.middleware';
 import { User } from '../models/user.model';
 import { Agency } from '../models/agency.model';
 import { HierarchyScopeService } from '../utils/hierarchyScope';
+import { anonymizeSoftDeletedUser } from '../utils/accountScope';
 
 const ROLE_KEY_ALIASES: Record<string, string[]> = {
   'super-admin': ['superAdmin', 'super-admin', 'super_admin'],
@@ -574,6 +575,7 @@ export const deleteUnifiedMember = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ success: false, message: 'Owner account cannot be deleted' });
     }
 
+    anonymizeSoftDeletedUser(target);
     target.isDeleted = true;
     target.isBlocked = true;
     await target.save();

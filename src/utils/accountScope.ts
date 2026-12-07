@@ -53,3 +53,33 @@ export const getAccountRoleScope = (role: string): string[] =>
   isAppRole(role)
     ? [...APP_ACCOUNT_ROLES]
     : [...PANEL_ACCOUNT_ROLES];
+
+export const anonymizeSoftDeletedUser = (user: any, suffix = Date.now()): void => {
+  if (!user) return;
+  const tag = `deleted_${String(user._id || user.userId || 'usr')}_${suffix}`;
+  if (typeof user.email === 'string' && user.email.trim()) {
+    user.email = `${tag}_${user.email.trim()}`;
+  }
+  if (typeof user.phoneNumber === 'string' && user.phoneNumber.trim()) {
+    user.phoneNumber = `${tag}_${user.phoneNumber.trim()}`;
+  }
+};
+
+export const buildScopedIdentityQuery = (
+  role: string,
+  email?: string | null,
+  phoneNumber?: string | null
+): Record<string, any> | null => {
+  const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const normalizedPhone = typeof phoneNumber === 'string' ? phoneNumber.trim() : '';
+  const orConditions: Record<string, string>[] = [];
+
+  if (normalizedEmail) orConditions.push({ email: normalizedEmail });
+  if (normalizedPhone) orConditions.push({ phoneNumber: normalizedPhone });
+  if (orConditions.length === 0) return null;
+
+  return {
+    role: { $in: getAccountRoleScope(role) },
+    $or: orConditions,
+  };
+};

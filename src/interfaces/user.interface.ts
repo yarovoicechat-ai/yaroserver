@@ -87,11 +87,24 @@ export interface UserInterface extends Document {
   officialPowers?: {
     canBanRoom?: boolean;
     canBanUser?: boolean;
+    canBanDevice?: boolean;
+    canManageAdmins?: boolean;
     canGhostEntry?: boolean;
+    canBypassRoomLock?: boolean;
     canKickAnyUser?: boolean;
     canMuteAnyUser?: boolean;
     canLockAnySeat?: boolean;
     isGlobalRoomManager?: boolean;
+    isFullPower?: boolean;
+    roomScope?: 'all' | 'selected';
+    allowedRoomIds?: string[];
+    canGrantAssets?: boolean;
+    assetGrantMode?: 'none' | 'quota' | 'full';
+    canManageVip?: boolean;
+    ghostSettings?: {
+      stealthEnabled?: boolean;
+      hideEntryAndFrame?: boolean;
+    };
   };
     isBd?: boolean;
   isActive?: boolean;

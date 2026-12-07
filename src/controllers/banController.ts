@@ -12,12 +12,37 @@ import {
 } from '../services/ban.service';
 import sendResponse from '../utils/reponse';
 import { getIOOptional } from '../sockets';
+import { explicitRoomPowers } from '../utils/roomOfficialPowers';
 
-const ALLOWED_ADMIN_ROLES = ['owner', 'superAdmin', 'admin', 'superadmin'];
+const ALLOWED_ADMIN_ROLES = ['owner', 'operator', 'countrymanager', 'statemanager', 'superadmin', 'admin'];
 
 function isAuthorizedAdmin(role?: string): boolean {
   if (!role) return false;
-  return ALLOWED_ADMIN_ROLES.includes(role.toLowerCase());
+  return ALLOWED_ADMIN_ROLES.includes(role.toLowerCase().replace(/[-_\s]/g, ''));
+}
+
+async function isAuthorizedBanActor(
+  req: AuthRequest,
+  capability: 'user' | 'device' | 'read'
+): Promise<boolean> {
+  const actor = req.user;
+  if (!actor) return false;
+  if (isAuthorizedAdmin(actor.role)) return true;
+
+  const actorId = actor.id || (actor as any)._id;
+  if (!actorId) return false;
+
+  const actorDoc: any = await User.findById(actorId)
+    .select('role officialPowers isGlobalRoomManager')
+    .lean();
+  if (!actorDoc) return false;
+  if (isAuthorizedAdmin(actorDoc.role)) return true;
+
+  const powers = explicitRoomPowers(actorDoc);
+  if (powers.isFullPower || powers.isGlobalRoomManager) return true;
+  if (capability === 'user') return Boolean(powers.canBanUser);
+  if (capability === 'device') return Boolean(powers.canBanDevice);
+  return Boolean(powers.canBanUser || powers.canBanDevice || powers.canBanRoom);
 }
 
 /**
@@ -27,8 +52,8 @@ function isAuthorizedAdmin(role?: string): boolean {
 export const banUser = async (req: AuthRequest, res: Response) => {
   try {
     const adminUser = req.user;
-    if (!adminUser || !isAuthorizedAdmin(adminUser.role)) {
-      return sendResponse(res, 403, false, 'Permission denied: Authorized administrator access required.');
+    if (!adminUser || !(await isAuthorizedBanActor(req, 'user'))) {
+      return sendResponse(res, 403, false, 'Permission denied: Authorized administrator or official Ban User power required.');
     }
 
     const { userId, banType = 'temporary', duration, customDate, reason = 'Account suspended by administrator', adminNote = '' } = req.body;
@@ -133,8 +158,8 @@ export const banUser = async (req: AuthRequest, res: Response) => {
 export const unbanUser = async (req: AuthRequest, res: Response) => {
   try {
     const adminUser = req.user;
-    if (!adminUser || !isAuthorizedAdmin(adminUser.role)) {
-      return sendResponse(res, 403, false, 'Permission denied: Authorized administrator access required.');
+    if (!adminUser || !(await isAuthorizedBanActor(req, 'user'))) {
+      return sendResponse(res, 403, false, 'Permission denied: Authorized administrator or official Ban User power required.');
     }
 
     const { userId, reason = 'Unbanned by administrator', adminNote = '' } = req.body;
@@ -194,8 +219,8 @@ export const unbanUser = async (req: AuthRequest, res: Response) => {
 export const banDevice = async (req: AuthRequest, res: Response) => {
   try {
     const adminUser = req.user;
-    if (!adminUser || !isAuthorizedAdmin(adminUser.role)) {
-      return sendResponse(res, 403, false, 'Permission denied: Authorized administrator access required.');
+    if (!adminUser || !(await isAuthorizedBanActor(req, 'device'))) {
+      return sendResponse(res, 403, false, 'Permission denied: Authorized administrator or official Device Ban power required.');
     }
 
     const { deviceId, banType = 'temporary', duration, customDate, reason = 'Device suspended by administrator', adminNote = '' } = req.body;
@@ -301,8 +326,8 @@ export const banDevice = async (req: AuthRequest, res: Response) => {
 export const unbanDevice = async (req: AuthRequest, res: Response) => {
   try {
     const adminUser = req.user;
-    if (!adminUser || !isAuthorizedAdmin(adminUser.role)) {
-      return sendResponse(res, 403, false, 'Permission denied: Authorized administrator access required.');
+    if (!adminUser || !(await isAuthorizedBanActor(req, 'device'))) {
+      return sendResponse(res, 403, false, 'Permission denied: Authorized administrator or official Device Ban power required.');
     }
 
     const { deviceId, reason = 'Unbanned by administrator', adminNote = '' } = req.body;
@@ -353,7 +378,7 @@ export const unbanDevice = async (req: AuthRequest, res: Response) => {
 export const getBanHistory = async (req: AuthRequest, res: Response) => {
   try {
     const adminUser = req.user;
-    if (!adminUser || !isAuthorizedAdmin(adminUser.role)) {
+    if (!adminUser || !(await isAuthorizedBanActor(req, 'read'))) {
       return sendResponse(res, 403, false, 'Permission denied');
     }
 
@@ -389,7 +414,7 @@ export const getBanHistory = async (req: AuthRequest, res: Response) => {
 export const listDevices = async (req: AuthRequest, res: Response) => {
   try {
     const adminUser = req.user;
-    if (!adminUser || !isAuthorizedAdmin(adminUser.role)) {
+    if (!adminUser || !(await isAuthorizedBanActor(req, 'device'))) {
       return sendResponse(res, 403, false, 'Permission denied');
     }
 
@@ -440,7 +465,7 @@ export const listDevices = async (req: AuthRequest, res: Response) => {
 export const getBanDashboard = async (req: AuthRequest, res: Response) => {
   try {
     const adminUser = req.user;
-    if (!adminUser || !isAuthorizedAdmin(adminUser.role)) {
+    if (!adminUser || !(await isAuthorizedBanActor(req, 'read'))) {
       return sendResponse(res, 403, false, 'Permission denied');
     }
 
@@ -489,7 +514,7 @@ export const getBanDashboard = async (req: AuthRequest, res: Response) => {
 export const getBannedUsers = async (req: AuthRequest, res: Response) => {
   try {
     const adminUser = req.user;
-    if (!adminUser || !isAuthorizedAdmin(adminUser.role)) {
+    if (!adminUser || !(await isAuthorizedBanActor(req, 'user'))) {
       return sendResponse(res, 403, false, 'Permission denied');
     }
 

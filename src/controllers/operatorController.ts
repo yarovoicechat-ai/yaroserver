@@ -6,6 +6,7 @@ import { generateSecureHash } from '../utils/passwordHelper';
 import { generateStrongPassword, logActivity } from './emsController';
 import mongoose from 'mongoose';
 import { HierarchyScopeService } from '../utils/hierarchyScope';
+import { anonymizeSoftDeletedUser } from '../utils/accountScope';
 
 // Helper to build a safe query for _id or userId
 const getSafeUserQuery = (id: string, role?: string) => {
@@ -200,6 +201,7 @@ export const deleteOperator = async (req: AuthRequest, res: Response) => {
     const operator = await User.findOne(query);
     if (!operator) return sendResponse(res, 404, false, 'Operator not found');
 
+    anonymizeSoftDeletedUser(operator);
     operator.isDeleted = true;
     await operator.save();
 
@@ -328,6 +330,7 @@ export const deleteBdLeader = async (req: AuthRequest, res: Response) => {
     query.role = { $in: ['bdLeader', 'bd-leader'] };
     const user = await User.findOne(query);
     if (!user) return sendResponse(res, 404, false, 'BD Leader not found');
+    anonymizeSoftDeletedUser(user);
     user.isDeleted = true;
     await user.save();
     return sendResponse(res, 200, true, 'BD Leader deleted');
@@ -396,6 +399,7 @@ export const deleteBd = async (req: AuthRequest, res: Response) => {
     query.role = 'bd';
     const user = await User.findOne(query);
     if (!user) return sendResponse(res, 404, false, 'BD not found');
+    anonymizeSoftDeletedUser(user);
     user.isDeleted = true;
     await user.save();
     return sendResponse(res, 200, true, 'BD deleted');

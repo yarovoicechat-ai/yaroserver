@@ -162,10 +162,10 @@ import {
   setOfficialPowers,
   revokeAllOfficialPowers,
 } from '../controllers/officialPowersController';
-router.get('/official-powers', verifyToken, requireRoles('owner', 'superAdmin', 'admin'), listOfficialPowerUsers);
-router.get('/official-powers/search', verifyToken, requireRoles('owner', 'superAdmin', 'admin'), searchUserForPowers);
-router.post('/official-powers', verifyToken, requireRoles('owner', 'superAdmin', 'admin'), setOfficialPowers);
-router.delete('/official-powers/:userId', verifyToken, requireRoles('owner', 'superAdmin', 'admin'), revokeAllOfficialPowers);
+router.get('/official-powers', verifyToken, requireRoles('owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin'), listOfficialPowerUsers);
+router.get('/official-powers/search', verifyToken, requireRoles('owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin'), searchUserForPowers);
+router.post('/official-powers', verifyToken, requireRoles('owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin'), setOfficialPowers);
+router.delete('/official-powers/:userId', verifyToken, requireRoles('owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin'), revokeAllOfficialPowers);
 
 // ============ Withdrawal Management Routes ============
 import { getPendingWithdrawals, processWithdrawal } from '../controllers/withdrawalController';
@@ -540,6 +540,8 @@ router.post('/users/:id/soft-delete', verifyToken, async (req: any, res: any) =>
         const userObj = await User.findById(id);
         if (!userObj) return res.status(404).json({ success: false, message: 'User not found' });
 
+        const { anonymizeSoftDeletedUser } = await import('../utils/accountScope');
+        anonymizeSoftDeletedUser(userObj);
         userObj.isDeleted = true;
         userObj.status = 'Deleted';
         userObj.deletedAt = new Date();

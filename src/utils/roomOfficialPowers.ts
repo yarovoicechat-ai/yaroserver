@@ -51,6 +51,8 @@ export const explicitRoomPowers = (account: any, targetRoomIds?: string | string
   const manager = roomInScope && rawManager;
   const canBanRoom = roomInScope && (manager || assigned.canBanRoom === true);
   const canBanUser = roomInScope && (manager || assigned.canBanUser === true);
+  const canBanDevice = fullPower || assigned.canBanDevice === true;
+  const canManageAdmins = fullPower || assigned.canManageAdmins === true;
   const canGhostEntry = roomInScope && (manager || assigned.canGhostEntry === true);
   const canBypassRoomLock = roomInScope && (manager || canGhostEntry || assigned.canBypassRoomLock === true);
   const canKickAnyUser = roomInScope && (manager || assigned.canKickAnyUser === true);
@@ -80,6 +82,8 @@ export const explicitRoomPowers = (account: any, targetRoomIds?: string | string
     allowedRoomIds,
     canBanRoom,
     canBanUser,
+    canBanDevice,
+    canManageAdmins,
     canGhostEntry,
     canBypassRoomLock,
     canKickAnyUser,
@@ -103,6 +107,8 @@ export const hasAnyOfficialPowerAccess = (account: any): boolean => {
     powers.isGlobalRoomManager ||
     powers.canBanRoom ||
     powers.canBanUser ||
+    powers.canBanDevice ||
+    powers.canManageAdmins ||
     powers.canGhostEntry ||
     powers.canBypassRoomLock ||
     powers.canKickAnyUser ||
