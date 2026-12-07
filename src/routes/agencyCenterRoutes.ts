@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { verifyToken } from '../middlewares/authorize.middleware';
 import {
     getAgencyCenter,
+    updateAgencyName,
     inviteHostByAgency,
     getMyHostInvitations,
     submitHostApplication,
@@ -36,6 +37,7 @@ router.get('/host-center', verifyToken, getHostCenter);
 
 // Agency Center
 router.get('/center', verifyToken, getAgencyCenter);
+router.patch('/name', verifyToken, updateAgencyName);
 router.post('/invite-host', verifyToken, inviteHostByAgency);
 
 // Host Invitations and Applications

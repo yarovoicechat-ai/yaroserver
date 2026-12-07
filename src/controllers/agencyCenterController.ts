@@ -102,13 +102,25 @@ export const getAgencyCenter = async (req: AuthRequest, res: Response) => {
             agencyId: agency._id,
             isHost: true,
             isDeleted: false
-        }).select('userId name userName meethiId image diamonds beans level status hostStatus createdAt').lean();
+        }).select('userId name userName meethiId image gender diamonds beans level status hostStatus createdAt').lean();
 
         // Get pending host applications
         const pendingApplications = await HostInvitation.find({
             agencyId: agency._id,
             status: 'PENDING_AGENCY_APPROVAL'
-        }).populate('hostObjectId', 'userId name userName meethiId image').lean();
+        }).populate('hostObjectId', 'userId name userName meethiId image gender').lean();
+
+        // Recent sent host invitations (for Invite New Hosts history drawer)
+        const sentInvitations = await HostInvitation.find({
+            agencyId: agency._id
+        }).populate('hostObjectId', 'userId name image').sort({ createdAt: -1 }).limit(30).lean();
+
+        // Invited sub-agencies (agencies referred/managed by this agency owner)
+        const invitedAgencies = await Agency.find({
+            bdId: user._id,
+            _id: { $ne: agency._id },
+            isDeleted: { $ne: true }
+        }).select('name code logo commissionRate balance status ownerId createdAt').lean();
 
         // Target calculations
         const tiers = agency.commissionTiers && agency.commissionTiers.length > 0
@@ -132,6 +144,8 @@ export const getAgencyCenter = async (req: AuthRequest, res: Response) => {
                 logo: agency.logo || user.image || '',
                 ownerId: user.userId,
                 ownerName: user.name,
+                ownerImage: user.image || '',
+                ownerGender: (user as any).gender || 'male',
                 status: agency.status,
                 commissionRate: currentTier.percent,
                 balance: agency.balance || 0,
@@ -141,11 +155,58 @@ export const getAgencyCenter = async (req: AuthRequest, res: Response) => {
                 currentTier
             },
             hosts,
-            pendingApplications
+            pendingApplications,
+            sentInvitations,
+            invitedAgencies,
         });
     } catch (error: any) {
         console.error("Error in getAgencyCenter:", error);
         return sendResponse(res, 500, false, error.message || "Failed to get agency center");
+    }
+};
+
+/**
+ * 1b. Update Agency Name
+ * PATCH /api/agency/name
+ */
+export const updateAgencyName = async (req: AuthRequest, res: Response) => {
+    try {
+        const user = req.user;
+        if (!user) {
+            return sendResponse(res, 401, false, "Unauthorized");
+        }
+
+        const nextName = String(req.body?.name || '').trim();
+        if (nextName.length < 2 || nextName.length > 50) {
+            return sendResponse(res, 400, false, "Agency name must be between 2 and 50 characters");
+        }
+
+        let agency = await Agency.findOne({ ownerId: user._id, isDeleted: { $ne: true } });
+        if (!agency && user.agencyId) {
+            agency = await Agency.findOne({ _id: user.agencyId, ownerId: user._id, isDeleted: { $ne: true } });
+        }
+        if (!agency) {
+            return sendResponse(res, 404, false, "No owned agency found for this account");
+        }
+
+        agency.name = nextName;
+        await agency.save();
+
+        await Promise.all([
+            User.updateMany({ agencyId: agency._id }, { $set: { agencyName: nextName } }),
+            HostInvitation.updateMany(
+                { agencyId: agency._id, status: { $in: ['INVITED', 'PENDING_AGENCY_APPROVAL'] } },
+                { $set: { agencyName: nextName } }
+            ),
+        ]);
+
+        return sendResponse(res, 200, true, "Agency name updated successfully", {
+            name: agency.name,
+            agencyId: agency._id,
+        });
+    } catch (error: any) {
+        console.error("Error in updateAgencyName:", error);
+        return sendResponse(res, 500, false, error.message || "Failed to update agency name");
     }
 };
 
