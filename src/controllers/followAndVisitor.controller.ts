@@ -52,10 +52,6 @@ export const followUser = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 404, false, "User not found");
     }
 
-    if ((targetUser as any).isTestAccount || (targetUser as any).isFake || (targetUser as any).accountType === 'test' || (targetUser as any).accountType === 'fake') {
-      return sendResponse(res, 400, false, "Test and fake accounts cannot be followed.");
-    }
-
     if (String(currentUser._id) === String(targetUser._id)) {
       return sendResponse(res, 400, false, "You cannot follow yourself");
     }

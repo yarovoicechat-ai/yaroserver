@@ -491,6 +491,10 @@ export const userLogin = async (req: Request, res: Response, next: NextFunction)
       return sendResponse(res, 400, false, "Invalid credentials.");
     }
 
+    if (!user.userId) {
+      user.userId = await generateUniqueId();
+    }
+
     const accessToken = await generateToken(user.userId.toString(), "access");
     const refreshToken = await generateToken(user.userId.toString(), "refresh");
 

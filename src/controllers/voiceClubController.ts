@@ -803,7 +803,13 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
     if (!roomDocument) {
       return res.status(404).json({ success: false, message: 'Room not found.' });
     }
-    const officialPowers = await getUserOfficialPowers(userId);
+    const roomTargetCandidates = [
+      roomId,
+      String(roomDocument._id || ''),
+      String(roomDocument.channelName || ''),
+      String(roomDocument.ownerId || ''),
+    ].filter(Boolean);
+    const officialPowers = await getUserOfficialPowers(userId, roomTargetCandidates);
     if (roomDocument.isLocked && roomDocument.lockExpiresAt && new Date(roomDocument.lockExpiresAt).getTime() <= Date.now()) {
       await unlockExpiredRoom(roomDocument);
       roomDocument.isLocked = false;
@@ -812,7 +818,13 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
     }
     const isRoomLockedWithPin = Boolean(roomDocument.isLocked && roomDocument.pinHash);
     const grant = isRoomLockedWithPin ? await redis.get(roomPinGrantKey(roomDocument, userId)) : null;
-    if (!canEnterLockedRoom(roomDocument, req.user, grant, officialPowers?.isGlobalRoomManager === true)) return res.status(403).json({ success: false, code: 'ROOM_PIN_REQUIRED', message: 'Enter the room PIN before joining.' });
+    const canBypassLock = Boolean(
+      officialPowers?.isGlobalRoomManager ||
+      officialPowers?.isFullPower ||
+      officialPowers?.canGhostEntry ||
+      officialPowers?.canBypassRoomLock,
+    );
+    if (!canEnterLockedRoom(roomDocument, req.user, grant, officialPowers?.isGlobalRoomManager === true, canBypassLock)) return res.status(403).json({ success: false, code: 'ROOM_PIN_REQUIRED', message: 'Enter the room PIN before joining.' });
     const roomState = await getVoiceRoomState(canonicalRoomId);
     const isPublisher = hasRoomVoicePublisherAccess({
       userId,

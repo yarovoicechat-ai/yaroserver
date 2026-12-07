@@ -1,14 +1,14 @@
 import { Response } from 'express';
-import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import { User } from '../models/user.model';
 import { AuditLog } from '../models/auditLog.model';
 import { AuthRequest } from '../middlewares/authorize.middleware';
 import sendResponse from '../utils/reponse';
+import { generateUniqueId } from '../utils/generator';
+import { generateSecureHash } from '../utils/passwordHelper';
 
 /**
- * Owner-only: Create a Test ID or Fake ID.
- * Strictly no public numeric User ID assigned.
+ * Owner-only: Create a Test ID or Fake ID that works like a normal user account.
  */
 export const createTestOrFakeUser = async (req: AuthRequest, res: Response) => {
   try {
@@ -57,22 +57,34 @@ export const createTestOrFakeUser = async (req: AuthRequest, res: Response) => {
       normalizedPhone = `+999${accountType === 'test' ? '88' : '77'}${Date.now().toString().slice(-6)}`;
     }
 
-    const hashedPassword = await bcrypt.hash(String(password).trim(), 10);
+    const hashedPassword = await generateSecureHash(String(password).trim());
+    const assignedUserId = await generateUniqueId();
+    const validGender = ['male', 'female', 'other'].includes(gender) ? gender : 'male';
+    const defaultAvatar =
+      validGender === 'female'
+        ? 'https://api.yaroapp.in/uploads/avatars/female_default.webp'
+        : 'https://api.yaroapp.in/uploads/avatars/male_default.webp';
 
     const newUser = await User.create({
+      userId: assignedUserId,
       name: String(name).trim(),
       phoneNumber: normalizedPhone,
       password: hashedPassword,
-      gender: ['male', 'female', 'other'].includes(gender) ? gender : 'male',
+      email: `${assignedUserId}@yaro.test`,
+      gender: validGender,
       bio: String(bio || '').trim(),
-      image: String(image || '').trim(),
+      image: String(image || '').trim() || defaultAvatar,
       coins: Math.max(0, Number(coins) || 0),
       diamonds: Math.max(0, Number(diamonds) || 0),
       accountType,
       isTestAccount: accountType === 'test',
       isFake: accountType === 'fake',
-      // Explicitly NO public numeric userId
-      userId: undefined,
+      isActive: true,
+      phoneVerified: true,
+      emailVerified: true,
+      profileCompleted: true,
+      welcomeRewardClaimed: true,
+      country: { name: 'India', code: 'IN', flag: '🇮🇳' },
       role: 'user',
       createdBy: owner.id,
       isBlocked: false,
@@ -89,10 +101,11 @@ export const createTestOrFakeUser = async (req: AuthRequest, res: Response) => {
       adminId: owner.id,
       action: `CREATE_${accountType.toUpperCase()}_ID`,
       target: String(newUser._id),
-      details: `Created ${accountType} account: "${newUser.name}" (Internal ID: ${newUser._id})`,
+      details: `Created ${accountType} account: "${newUser.name}" (User ID: ${newUser.userId}, Internal ID: ${newUser._id})`,
       ipAddress: req.ip || '127.0.0.1',
       newValue: {
         _id: newUser._id,
+        userId: newUser.userId,
         name: newUser.name,
         accountType: newUser.accountType,
         phoneNumber: newUser.phoneNumber,
@@ -102,6 +115,7 @@ export const createTestOrFakeUser = async (req: AuthRequest, res: Response) => {
     return sendResponse(res, 201, true, `${accountType === 'test' ? 'Test' : 'Fake'} ID created successfully.`, {
       user: {
         _id: newUser._id,
+        userId: newUser.userId,
         name: newUser.name,
         accountType: newUser.accountType,
         isTestAccount: newUser.isTestAccount,
@@ -173,7 +187,7 @@ export const getTestFakeUsers = async (req: AuthRequest, res: Response) => {
 
     const [users, total] = await Promise.all([
       User.find(query)
-        .select('_id name phoneNumber gender bio image coins diamonds accountType isTestAccount isFake isBlocked createdAt lastActiveAt')
+        .select('_id userId name phoneNumber gender bio image coins diamonds accountType isTestAccount isFake isBlocked createdAt lastActiveAt')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limitNum)
@@ -183,6 +197,7 @@ export const getTestFakeUsers = async (req: AuthRequest, res: Response) => {
 
     const formattedUsers = users.map(u => ({
       _id: u._id,
+      userId: u.userId,
       name: u.name,
       phoneNumber: u.phoneNumber,
       gender: u.gender,
@@ -252,7 +267,7 @@ export const updateTestFakeUser = async (req: AuthRequest, res: Response) => {
     if (coins !== undefined) targetUser.coins = Math.max(0, Number(coins) || 0);
     if (diamonds !== undefined) targetUser.diamonds = Math.max(0, Number(diamonds) || 0);
     if (password && String(password).trim().length >= 4) {
-      targetUser.password = await bcrypt.hash(String(password).trim(), 10);
+      targetUser.password = await generateSecureHash(String(password).trim());
     }
 
     await targetUser.save();

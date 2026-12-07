@@ -38,14 +38,14 @@ describe('Owner Controls & System Audit Tests', () => {
     });
   });
 
-  describe('Test & Fake ID Rules & Restrictions', () => {
-    it('ensures test and fake accounts do not get a public numeric userId', () => {
+  describe('Test & Fake ID Normal User Parity', () => {
+    it('ensures test and fake accounts behave like normal users with numeric userId', () => {
       const testAccountPayload = {
         name: 'VIP Test Bot',
         accountType: 'test',
         isTestAccount: true,
         isFake: false,
-        userId: undefined, // Strictly undefined
+        userId: 1000000101,
       };
 
       const fakeAccountPayload = {
@@ -53,30 +53,29 @@ describe('Owner Controls & System Audit Tests', () => {
         accountType: 'fake',
         isTestAccount: false,
         isFake: true,
-        userId: undefined, // Strictly undefined
+        userId: 1000000102,
       };
 
-      assert.strictEqual(testAccountPayload.userId, undefined);
-      assert.strictEqual(fakeAccountPayload.userId, undefined);
+      assert.strictEqual(typeof testAccountPayload.userId, 'number');
+      assert.strictEqual(typeof fakeAccountPayload.userId, 'number');
       assert.strictEqual(testAccountPayload.accountType, 'test');
       assert.strictEqual(fakeAccountPayload.accountType, 'fake');
     });
 
-    it('follow restriction logic prevents following test or fake accounts', () => {
-      const isFollowable = (targetUser: any): boolean => {
-        if (targetUser.accountType === 'test' || targetUser.accountType === 'fake' || targetUser.isTestAccount || targetUser.isFake) {
-          return false;
-        }
-        return true;
+    it('follow logic allows following regular, test, and fake accounts equally', () => {
+      const isFollowable = (currentUserId: string, targetUser: any): boolean => {
+        if (!targetUser || !currentUserId) return false;
+        return String(currentUserId) !== String(targetUser._id);
       };
 
       const regularUser = { _id: 'user1', userId: 10001, accountType: 'regular', isTestAccount: false, isFake: false };
-      const testUser = { _id: 'test1', accountType: 'test', isTestAccount: true, isFake: false };
-      const fakeUser = { _id: 'fake1', accountType: 'fake', isTestAccount: false, isFake: true };
+      const testUser = { _id: 'test1', userId: 10002, accountType: 'test', isTestAccount: true, isFake: false };
+      const fakeUser = { _id: 'fake1', userId: 10003, accountType: 'fake', isTestAccount: false, isFake: true };
 
-      assert.strictEqual(isFollowable(regularUser), true);
-      assert.strictEqual(isFollowable(testUser), false);
-      assert.strictEqual(isFollowable(fakeUser), false);
+      assert.strictEqual(isFollowable('actor1', regularUser), true);
+      assert.strictEqual(isFollowable('actor1', testUser), true);
+      assert.strictEqual(isFollowable('actor1', fakeUser), true);
+      assert.strictEqual(isFollowable('test1', testUser), false);
     });
 
     it('owner-only role enforcement denies non-owner roles', () => {

@@ -4,6 +4,9 @@ import { SvipTier } from '../models/svipTier.model';
 import { User } from '../models/user.model';
 import { VipService } from '../services/vip.service';
 import sendResponse from '../utils/reponse';
+import { explicitRoomPowers } from '../utils/roomOfficialPowers';
+import { syncUserCosmeticsInActiveVoiceRooms } from '../utils/assetEquipHelper';
+import { getIOOptional, getUserRoom } from '../sockets';
 
 export const getVipCatalog = async (_req: Request, res: Response) => {
   try {
@@ -241,21 +244,36 @@ export const toggleSvipStatus = async (req: Request, res: Response) => {
   }
 };
 
+const resolveTargetVipUser = async (rawIdentifier: unknown) => {
+  const clean = String(rawIdentifier ?? '').trim();
+  if (!clean) return null;
+  const orConds: any[] = [{ username: clean }, { userName: clean }, { specialCode: clean }];
+  if (/^\d+$/.test(clean)) orConds.push({ userId: Number(clean) }, { userId: clean });
+  if (/^[0-9a-fA-F]{24}$/.test(clean)) orConds.push({ _id: clean });
+  return User.findOne({ isDeleted: { $ne: true }, $or: orConds });
+};
+
+const canActorManageVip = async (req: any): Promise<boolean> => {
+  const actorId = req.user?.id || req.user?._id;
+  if (!actorId) return false;
+  const actor = await User.findById(actorId).select('role officialPowers isGlobalRoomManager').lean();
+  if (!actor) return false;
+  const role = String(actor.role || '').toLowerCase();
+  if (['owner', 'operator', 'superadmin', 'super-admin', 'admin'].includes(role)) return true;
+  return explicitRoomPowers(actor).canManageVip === true;
+};
+
 export const grantVipToUser = async (req: Request, res: Response) => {
   try {
+    if (!(await canActorManageVip(req))) {
+      return sendResponse(res, 403, false, 'You do not have permission to grant VIP/SVIP');
+    }
     const { userIdentifier, planType, planId, durationDays = 30 } = req.body;
     if (!userIdentifier || !planId) {
       return sendResponse(res, 400, false, 'User identifier and planId are required');
     }
 
-    const query: any = { isDeleted: false };
-    if (userIdentifier.match(/^[0-9a-fA-F]{24}$/)) {
-      query.$or = [{ _id: userIdentifier }, { userId: userIdentifier }, { username: userIdentifier }];
-    } else {
-      query.$or = [{ userId: userIdentifier }, { username: userIdentifier }];
-    }
-
-    const targetUser = await User.findOne(query);
+    const targetUser = await resolveTargetVipUser(userIdentifier);
     if (!targetUser) {
       return sendResponse(res, 404, false, 'User not found with the provided ID or username');
     }
@@ -267,7 +285,7 @@ export const grantVipToUser = async (req: Request, res: Response) => {
     if (planType === 'svip') {
       const svip = await SvipTier.findOne({
         $or: [
-          ...(planId.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: planId }] : []),
+          ...(String(planId).match(/^[0-9a-fA-F]{24}$/) ? [{ _id: planId }] : []),
           { slug: planId }
         ]
       });
@@ -275,22 +293,33 @@ export const grantVipToUser = async (req: Request, res: Response) => {
 
       const userAny = targetUser as any;
       userAny.equippedSvipId = svip.slug;
-      if (!userAny.ownedSvipIds) userAny.ownedSvipIds = [];
+      userAny.isSvip = true;
+      userAny.svipLevel = Number((svip as any).level || 1);
+      if (!Array.isArray(userAny.ownedSvipIds)) userAny.ownedSvipIds = [];
       if (!userAny.ownedSvipIds.includes(svip.slug)) {
         userAny.ownedSvipIds.push(svip.slug);
       }
+      userAny.equippedSvipExpiresAt = expiresAt;
       userAny.equippedVipExpiresAt = expiresAt;
       await targetUser.save();
+      void syncUserCosmeticsInActiveVoiceRooms([targetUser.userId, String(targetUser._id)]).catch(() => {});
+      getIOOptional()?.to(getUserRoom(String(targetUser.userId))).emit('vip:updated', {
+        equippedSvipId: userAny.equippedSvipId,
+        isSvip: true,
+        svipLevel: userAny.svipLevel,
+        equippedVipId: userAny.equippedVipId || null,
+        expiresAt,
+      });
 
       return sendResponse(res, 200, true, `Granted ${svip.name} (SVIP) to ${targetUser.name || targetUser.userId} for ${days} days!`, {
-        user: { id: targetUser._id, userId: targetUser.userId, name: targetUser.name },
+        user: { id: targetUser._id, userId: targetUser.userId, name: targetUser.name, equippedVipId: userAny.equippedVipId || null, equippedSvipId: userAny.equippedSvipId },
         tier: svip.name,
         expiresAt,
       });
     } else {
       const vip = await VipId.findOne({
         $or: [
-          ...(planId.match(/^[0-9a-fA-F]{24}$/) ? [{ _id: planId }] : []),
+          ...(String(planId).match(/^[0-9a-fA-F]{24}$/) ? [{ _id: planId }] : []),
           { slug: planId }
         ]
       });
@@ -298,21 +327,103 @@ export const grantVipToUser = async (req: Request, res: Response) => {
 
       const userAny = targetUser as any;
       userAny.equippedVipId = vip.slug;
-      if (!userAny.ownedVipIds) userAny.ownedVipIds = [];
+      userAny.vipLevel = Number((vip as any).vipLevel || 1);
+      if (!Array.isArray(userAny.ownedVipIds)) userAny.ownedVipIds = [];
       if (!userAny.ownedVipIds.includes(vip.slug)) {
         userAny.ownedVipIds.push(vip.slug);
       }
       userAny.equippedVipExpiresAt = expiresAt;
       await targetUser.save();
+      void syncUserCosmeticsInActiveVoiceRooms([targetUser.userId, String(targetUser._id)]).catch(() => {});
+      getIOOptional()?.to(getUserRoom(String(targetUser.userId))).emit('vip:updated', {
+        equippedVipId: userAny.equippedVipId,
+        vipLevel: userAny.vipLevel,
+        equippedSvipId: userAny.equippedSvipId || null,
+        expiresAt,
+      });
 
       return sendResponse(res, 200, true, `Granted ${vip.name} (VIP) to ${targetUser.name || targetUser.userId} for ${days} days!`, {
-        user: { id: targetUser._id, userId: targetUser.userId, name: targetUser.name },
+        user: { id: targetUser._id, userId: targetUser.userId, name: targetUser.name, equippedVipId: userAny.equippedVipId, equippedSvipId: userAny.equippedSvipId || null },
         plan: vip.name,
         expiresAt,
       });
     }
   } catch (error: any) {
     return sendResponse(res, 500, false, error.message || 'Failed to grant VIP');
+  }
+};
+
+export const revokeVipFromUser = async (req: Request, res: Response) => {
+  try {
+    if (!(await canActorManageVip(req))) {
+      return sendResponse(res, 403, false, 'You do not have permission to remove VIP/SVIP');
+    }
+    const { userIdentifier, planType = 'all' } = req.body;
+    if (!userIdentifier) {
+      return sendResponse(res, 400, false, 'User identifier is required');
+    }
+    const targetUser = await resolveTargetVipUser(userIdentifier);
+    if (!targetUser) {
+      return sendResponse(res, 404, false, 'User not found with the provided ID or username');
+    }
+
+    const userAny = targetUser as any;
+    const mode = String(planType || 'all').toLowerCase();
+    const removeVip = mode === 'vip' || mode === 'all';
+    const removeSvip = mode === 'svip' || mode === 'all';
+
+    if (removeVip) {
+      userAny.equippedVipId = null;
+      userAny.ownedVipIds = [];
+      userAny.vipLevel = 0;
+      if (!removeSvip && !userAny.equippedSvipId) {
+        userAny.equippedVipExpiresAt = null;
+      }
+      if (Array.isArray(userAny.storeInventory)) {
+        userAny.storeInventory = userAny.storeInventory.filter(
+          (entry: any) => String(entry?.category || '').toUpperCase() !== 'VIP'
+        );
+      }
+    }
+    if (removeSvip) {
+      userAny.equippedSvipId = null;
+      userAny.ownedSvipIds = [];
+      userAny.isSvip = false;
+      userAny.svipLevel = 0;
+      userAny.equippedSvipExpiresAt = null;
+      if (removeVip) {
+        userAny.equippedVipExpiresAt = null;
+      }
+      if (Array.isArray(userAny.storeInventory)) {
+        userAny.storeInventory = userAny.storeInventory.filter(
+          (entry: any) => String(entry?.category || '').toUpperCase() !== 'SVIP'
+        );
+      }
+    }
+
+    await targetUser.save();
+    void syncUserCosmeticsInActiveVoiceRooms([targetUser.userId, String(targetUser._id)]).catch(() => {});
+    getIOOptional()?.to(getUserRoom(String(targetUser.userId))).emit('vip:updated', {
+      equippedVipId: userAny.equippedVipId || null,
+      equippedSvipId: userAny.equippedSvipId || null,
+      isSvip: Boolean(userAny.isSvip),
+      vipLevel: userAny.vipLevel || 0,
+      svipLevel: userAny.svipLevel || 0,
+    });
+
+    const removedLabel = removeVip && removeSvip ? 'VIP & SVIP' : removeSvip ? 'SVIP' : 'VIP';
+    return sendResponse(res, 200, true, `Removed ${removedLabel} from ${targetUser.name || targetUser.userId}`, {
+      user: {
+        id: targetUser._id,
+        userId: targetUser.userId,
+        name: targetUser.name,
+        equippedVipId: userAny.equippedVipId || null,
+        equippedSvipId: userAny.equippedSvipId || null,
+        isSvip: Boolean(userAny.isSvip),
+      },
+    });
+  } catch (error: any) {
+    return sendResponse(res, 500, false, error.message || 'Failed to remove VIP/SVIP');
   }
 };
 

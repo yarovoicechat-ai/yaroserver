@@ -10,8 +10,15 @@ export const roomPinGrantKey = (room: any, userId: string) => {
 
 export const roomPinVersion = (room: any) => createHash('sha256').update(String(room?.pinHash || '')).digest('hex');
 
-export const canEnterLockedRoom = (room: any, user: any, grant: string | null = null, isGlobalManager = false) => {
+export const canEnterLockedRoom = (
+  room: any,
+  user: any,
+  grant: string | null = null,
+  isGlobalManager = false,
+  canBypassLock = false,
+) => {
   if (!room?.isLocked || !room?.pinHash) return true;
+  if (isGlobalManager || canBypassLock) return true;
   const ownerIds = [
     (room.ownerId as any)?._id,
     (room.ownerId as any)?.id,

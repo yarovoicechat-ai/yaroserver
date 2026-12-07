@@ -36,9 +36,26 @@ export const teamPeople = {
   ]
 };
 export const scopeFields: Record<string, string> = { operator: 'operatorId', superAdmin: 'superAdminId', admin: 'adminId', bdLeader: 'bdLeaderId', bd: 'bdId', agency: 'agencyId' };
+export const INVITABLE_ROLES_BY_ACTOR: Record<string, string[]> = {
+  agency: ['host'],
+  bd: ['agency', 'host'],
+  bdLeader: ['bd', 'agency', 'host'],
+};
+
+export function allowedInviteRolesForActor(actor: string): string[] {
+  const normalizedActor = normalizeTeamRole(actor);
+  if (INVITABLE_ROLES_BY_ACTOR[normalizedActor]) {
+    return INVITABLE_ROLES_BY_ACTOR[normalizedActor];
+  }
+  const a = TEAM_ROLES.indexOf(normalizedActor as any);
+  if (a < 0) return [];
+  return TEAM_ROLES.slice(a + 1).filter((r) => r !== 'owner');
+}
+
 export function canInviteRole(actor: string, target: string) {
-  const a = TEAM_ROLES.indexOf(normalizeTeamRole(actor) as any), t = TEAM_ROLES.indexOf(normalizeTeamRole(target) as any);
-  return a >= 0 && t > a && target !== 'owner';
+  const normalizedTarget = normalizeTeamRole(target);
+  if (!normalizedTarget || normalizedTarget === 'owner') return false;
+  return allowedInviteRolesForActor(actor).includes(normalizedTarget);
 }
 export function belongsTo(member: any, root: string): boolean {
   if (String(member._id) === root) return true;

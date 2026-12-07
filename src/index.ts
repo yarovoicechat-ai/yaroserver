@@ -18,6 +18,7 @@ import { config } from "./configs/envConfig";
 import { checkPortAvailable } from "./utils/getAvailablePort";
 import { AuthRoutes, avatarRoute, chatRoutes, coinsPriceRoutes, beansPlanRoutes, frameRoute, hostRoutes, UserRoutes, adminRoutes, paymentRoutes, kycRoutes, withdrawalRoutes, giftRoutes, helpRoutes, UploadRoutes, notificationRoutes, upiRoutes, publicRoutes, emsRoutes, recruitmentRoutes, sellerRoutes, voiceClubRoutes, storeRoutes, familyRoutes, coupleRoutes, systemConfigRoutes, emojiRoutes } from "./routes";
 import coinSellerPortalRoutes from "./routes/coinSellerPortalRoutes";
+import officialPowersRoutes from "./routes/officialPowersRoutes";
 
 import { approveStockRequest, rejectStockRequest, getAllStockRequestsAdmin, updateSellerPricingConfig, verifySellerForAdmin, adminCreditSellerDiamonds } from "./controllers/sellerAdminController";
 import chatSocket from "./sockets";
@@ -222,6 +223,8 @@ app.use("/api/frames", frameRoute);
 app.use("/api/avatar", avatarRoute);
 app.use("/api/admin", adminRoutes);
 app.use("/api/v1/admin", adminRoutes);
+app.use("/api/official-powers", officialPowersRoutes);
+app.use("/api/v1/official-powers", officialPowersRoutes);
 app.use("/api/ems", emsRoutes);
 app.use("/api/payment", paymentRoutes);
 app.use("/api/kyc", kycRoutes);

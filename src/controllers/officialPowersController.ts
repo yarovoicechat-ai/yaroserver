@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { User } from '../models/user.model';
 import sendResponse from '../utils/reponse';
 import { getIOOptional, getUserRoom } from '../sockets';
+import { explicitRoomPowers, hasAnyOfficialPowerAccess, normalizeAllowedRoomIds } from '../utils/roomOfficialPowers';
 
 const parseAppUserId = (value: unknown): number | null => {
   const raw = String(value ?? '').trim();
@@ -14,10 +15,17 @@ export interface OfficialPowersPayload {
   canBanRoom?: boolean;
   canBanUser?: boolean;
   canGhostEntry?: boolean;
+  canBypassRoomLock?: boolean;
   canKickAnyUser?: boolean;
   canMuteAnyUser?: boolean;
   canLockAnySeat?: boolean;
   isGlobalRoomManager?: boolean;
+  isFullPower?: boolean;
+  roomScope?: 'all' | 'selected';
+  allowedRoomIds?: string[] | string;
+  canGrantAssets?: boolean;
+  assetGrantMode?: 'none' | 'quota' | 'full';
+  canManageVip?: boolean;
 }
 
 /**
@@ -35,6 +43,10 @@ export const listOfficialPowerUsers = async (_req: Request, res: Response) => {
         { 'officialPowers.canMuteAnyUser': true },
         { 'officialPowers.canLockAnySeat': true },
         { 'officialPowers.isGlobalRoomManager': true },
+        { 'officialPowers.isFullPower': true },
+        { 'officialPowers.canBypassRoomLock': true },
+        { 'officialPowers.canGrantAssets': true },
+        { 'officialPowers.canManageVip': true },
       ],
       isDeleted: false,
     })
@@ -51,15 +63,7 @@ export const listOfficialPowerUsers = async (_req: Request, res: Response) => {
       isBlocked: Boolean(u.isBlocked),
       status: u.status || 'Active',
       isGlobalRoomManager: Boolean(u.isGlobalRoomManager || u.officialPowers?.isGlobalRoomManager),
-      officialPowers: {
-        canBanRoom: Boolean(u.officialPowers?.canBanRoom),
-        canBanUser: Boolean(u.officialPowers?.canBanUser),
-        canGhostEntry: Boolean(u.officialPowers?.canGhostEntry),
-        canKickAnyUser: Boolean(u.officialPowers?.canKickAnyUser),
-        canMuteAnyUser: Boolean(u.officialPowers?.canMuteAnyUser),
-        canLockAnySeat: Boolean(u.officialPowers?.canLockAnySeat),
-        isGlobalRoomManager: Boolean(u.officialPowers?.isGlobalRoomManager || u.isGlobalRoomManager),
-      },
+      officialPowers: explicitRoomPowers(u),
       updatedAt: u.updatedAt,
       createdAt: u.createdAt,
     }));
@@ -112,15 +116,7 @@ export const searchUserForPowers = async (req: Request, res: Response) => {
       isBlocked: Boolean(u.isBlocked),
       status: u.status || 'Active',
       isGlobalRoomManager: Boolean(u.isGlobalRoomManager || u.officialPowers?.isGlobalRoomManager),
-      officialPowers: {
-        canBanRoom: Boolean(u.officialPowers?.canBanRoom),
-        canBanUser: Boolean(u.officialPowers?.canBanUser),
-        canGhostEntry: Boolean(u.officialPowers?.canGhostEntry),
-        canKickAnyUser: Boolean(u.officialPowers?.canKickAnyUser),
-        canMuteAnyUser: Boolean(u.officialPowers?.canMuteAnyUser),
-        canLockAnySeat: Boolean(u.officialPowers?.canLockAnySeat),
-        isGlobalRoomManager: Boolean(u.officialPowers?.isGlobalRoomManager || u.isGlobalRoomManager),
-      },
+      officialPowers: explicitRoomPowers(u),
     }));
 
     return sendResponse(res, 200, true, 'Users found', formatted);
@@ -145,21 +141,33 @@ export const setOfficialPowers = async (req: Request, res: Response) => {
       return sendResponse(res, 404, false, 'App user not found with ID ' + userId);
     }
 
-    const updatedPowers = {
-      canBanRoom: Boolean(powers.canBanRoom),
-      canBanUser: Boolean(powers.canBanUser),
-      canGhostEntry: Boolean(powers.canGhostEntry),
-      canKickAnyUser: Boolean(powers.canKickAnyUser),
-      canMuteAnyUser: Boolean(powers.canMuteAnyUser),
-      canLockAnySeat: Boolean(powers.canLockAnySeat),
-      isGlobalRoomManager: Boolean(powers.isGlobalRoomManager),
+    const fullPower = Boolean(powers.isFullPower);
+    const updatedPowers: any = {
+      canBanRoom: fullPower || Boolean(powers.canBanRoom),
+      canBanUser: fullPower || Boolean(powers.canBanUser),
+      canGhostEntry: fullPower || Boolean(powers.canGhostEntry),
+      canBypassRoomLock: fullPower || Boolean(powers.canBypassRoomLock || powers.canGhostEntry),
+      canKickAnyUser: fullPower || Boolean(powers.canKickAnyUser),
+      canMuteAnyUser: fullPower || Boolean(powers.canMuteAnyUser),
+      canLockAnySeat: fullPower || Boolean(powers.canLockAnySeat),
+      isGlobalRoomManager: fullPower || Boolean(powers.isGlobalRoomManager),
+      isFullPower: fullPower,
+      roomScope: fullPower ? 'all' : (powers.roomScope === 'selected' ? 'selected' : 'all'),
+      allowedRoomIds: fullPower ? [] : normalizeAllowedRoomIds(powers.allowedRoomIds),
+      canGrantAssets: fullPower || Boolean(powers.canGrantAssets) || powers.assetGrantMode === 'full' || powers.assetGrantMode === 'quota',
+      assetGrantMode: fullPower ? 'full' : (powers.assetGrantMode === 'full' ? 'full' : (powers.assetGrantMode === 'quota' || powers.canGrantAssets) ? 'quota' : 'none'),
+      canManageVip: fullPower || Boolean(powers.canManageVip),
+      ghostSettings: {
+        stealthEnabled: Boolean((target as any)?.officialPowers?.ghostSettings?.stealthEnabled),
+        hideEntryAndFrame: (target as any)?.officialPowers?.ghostSettings?.hideEntryAndFrame !== false,
+      },
     };
 
-    const hasAnyActivePower = Object.values(updatedPowers).some(Boolean);
-    const effectiveIsGlobalManager = Boolean(updatedPowers.isGlobalRoomManager || updatedPowers.canBanRoom);
+    const effectiveIsGlobalManager = Boolean(updatedPowers.isGlobalRoomManager || updatedPowers.canBanRoom || updatedPowers.isFullPower);
 
     target.officialPowers = updatedPowers;
     target.isGlobalRoomManager = effectiveIsGlobalManager;
+    if (typeof (target as any).markModified === 'function') (target as any).markModified('officialPowers');
     await target.save();
 
     // Emit real-time notification to user's mobile app socket room
@@ -167,7 +175,12 @@ export const setOfficialPowers = async (req: Request, res: Response) => {
     if (io) {
       io.to(getUserRoom(String(target.userId))).emit('voice_room:official_powers_updated', {
         userId: target.userId,
-        officialPowers: updatedPowers,
+        officialPowers: explicitRoomPowers(target),
+        isGlobalRoomManager: effectiveIsGlobalManager,
+      });
+      io.to(getUserRoom(String(target.userId))).emit('official_powers:updated', {
+        userId: target.userId,
+        officialPowers: explicitRoomPowers(target),
         isGlobalRoomManager: effectiveIsGlobalManager,
       });
       io.to(getUserRoom(String(target.userId))).emit('voice_room:manager_role_updated', {
@@ -183,7 +196,7 @@ export const setOfficialPowers = async (req: Request, res: Response) => {
       role: target.role,
       officialPowers: updatedPowers,
       isGlobalRoomManager: effectiveIsGlobalManager,
-      hasAnyActivePower,
+      hasAnyActivePower: hasAnyOfficialPowerAccess(target),
     });
   } catch (error: any) {
     return sendResponse(res, 500, false, error.message || 'Could not update official ID powers');
@@ -209,10 +222,21 @@ export const revokeAllOfficialPowers = async (req: Request, res: Response) => {
             canBanRoom: false,
             canBanUser: false,
             canGhostEntry: false,
+            canBypassRoomLock: false,
             canKickAnyUser: false,
             canMuteAnyUser: false,
             canLockAnySeat: false,
             isGlobalRoomManager: false,
+            isFullPower: false,
+            roomScope: 'all',
+            allowedRoomIds: [],
+            canGrantAssets: false,
+            assetGrantMode: 'none',
+            canManageVip: false,
+            ghostSettings: {
+              stealthEnabled: false,
+              hideEntryAndFrame: true,
+            },
           },
         },
       },

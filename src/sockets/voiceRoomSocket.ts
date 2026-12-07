@@ -1,7 +1,7 @@
 import { canEnterLockedRoom, roomPinGrantKey } from '../utils/roomLockAccess';
 import { claimRoomOpenEvent } from '../utils/roomOpenEvent';
 import { notifyRoomFollowers } from '../services/roomOpenNotification.service';
-import { explicitRoomPowers } from '../utils/roomOfficialPowers';
+import { explicitRoomPowers, hasAnyOfficialPowerAccess } from '../utils/roomOfficialPowers';
 import { chargeRoomBullet } from '../services/roomBullet.service';
 import { HostingObserver, recordObservedHostingMinute, attendanceEconomy } from '../economy/attendance';
 import { IdentityResolverService } from '../services/identityResolver.service';
@@ -21,6 +21,7 @@ import { withDistributedLock } from "../utils/distributedLock";
 import { allocateRoomSeat, resizeRoomSeats, validateRoomSeatCount } from "../utils/roomSeatRules";
 import { isRoomOwner } from "../utils/roomVoiceAuthorization";
 import { getNextRoomId } from "../utils/roomIdGenerator";
+import { evaluateRoomInactivity } from "../utils/roomInactivity";
 
 export interface VoiceRoomSeat {
   seatIndex: number;
@@ -118,7 +119,10 @@ const getSocketUserIds = (socket: AuthenticatedSocket): string[] => {
     .map((value) => String(value));
 };
 
-export const getUserOfficialPowers = async (userId: string) => {
+export const getUserOfficialPowers = async (
+  userId: string,
+  targetRoomIds?: string | string[] | null,
+) => {
   const identifier = String(userId || '').trim();
   const alternatives: any[] = [];
   if (/^\d+$/.test(identifier) && Number.isSafeInteger(Number(identifier))) {
@@ -129,27 +133,31 @@ export const getUserOfficialPowers = async (userId: string) => {
   const dbUser: any = await User.findOne({ $or: alternatives, isDeleted: false })
     .select('officialPowers isGlobalRoomManager role name userName')
     .lean();
-  return explicitRoomPowers(dbUser);
+  return explicitRoomPowers(dbUser, targetRoomIds);
 };
 
-const isGlobalRoomManagerId = async (userId: string): Promise<boolean> => {
-  const identifier = String(userId || '').trim();
-  const alternatives: any[] = [];
-  if (/^\d+$/.test(identifier) && Number.isSafeInteger(Number(identifier))) {
-    alternatives.push({ userId: Number(identifier) });
-  }
-  if (Types.ObjectId.isValid(identifier)) alternatives.push({ _id: identifier });
-  if (!alternatives.length) return false;
-  const account: any = await User.findOne({
-    $or: alternatives,
-    isDeleted: false,
-  }).select('role isGlobalRoomManager officialPowers name userName').lean();
-  return explicitRoomPowers(account).isGlobalRoomManager;
+const isProtectedRoomUserId = async (
+  userId: string,
+  targetRoomIds?: string | string[] | null,
+): Promise<boolean> => {
+  const powers = await getUserOfficialPowers(userId, targetRoomIds);
+  return Boolean(powers?.hasRoomImmunity || powers?.isGlobalRoomManager || powers?.isFullPower);
 };
 
-const isGlobalRoomManagerSocket = async (socket: AuthenticatedSocket): Promise<boolean> => {
+const isGlobalRoomManagerId = async (
+  userId: string,
+  targetRoomIds?: string | string[] | null,
+): Promise<boolean> => {
+  const powers = await getUserOfficialPowers(userId, targetRoomIds);
+  return Boolean(powers?.isGlobalRoomManager || powers?.isFullPower);
+};
+
+const isGlobalRoomManagerSocket = async (
+  socket: AuthenticatedSocket,
+  targetRoomIds?: string | string[] | null,
+): Promise<boolean> => {
   const userId = String((socket.user as any)?.userId || (socket.user as any)?._id || (socket.user as any)?.id || '').trim();
-  return isGlobalRoomManagerId(userId);
+  return isGlobalRoomManagerId(userId, targetRoomIds);
 };
 
 const isRoomOwnerSocket = async (
@@ -194,9 +202,11 @@ const canModerateRoom = async (
   capability?: keyof ReturnType<typeof explicitRoomPowers>,
 ): Promise<boolean> => {
   const socketUser: any = socket.user || {};
-  if (await isGlobalRoomManagerSocket(socket)) return true;
-  const userPowers = await getUserOfficialPowers(String(socketUser.userId || socketUser._id || socketUser.id || ''));
-  if (capability && userPowers?.[capability]) {
+  const roomTargets = [roomId, rawRoomId, String(state?.hostUser?.userId || ''), String(state?.seats?.[0]?.user?.userId || '')].filter(Boolean);
+  if (await isGlobalRoomManagerSocket(socket, roomTargets)) return true;
+  const userPowers = await getUserOfficialPowers(String(socketUser.userId || socketUser._id || socketUser.id || ''), roomTargets);
+  if (userPowers?.isFullPower) return true;
+  if (capability && typeof userPowers?.[capability] === 'boolean' && userPowers[capability]) {
     return true;
   }
   if (await isRoomOwnerSocket(socket, roomId, rawRoomId)) return true;
@@ -631,6 +641,15 @@ export const updateRoomSeatCharmAfterGift = async (
 
 export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocket) => {
   const user = socket.user;
+  let inactivityInterval: ReturnType<typeof setInterval> | null = null;
+  const resetInactivityTracker = () => {
+    if (inactivityInterval) {
+      clearInterval(inactivityInterval);
+      inactivityInterval = null;
+    }
+    delete (socket as any).inactivityState;
+  };
+  socket.once("disconnect", resetInactivityTracker);
 
   // Eligibility evidence uses live server seat/presence, never client-submitted durations.
   if (user?.role === 'host') {
@@ -662,7 +681,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
   }
 
   // 1. Join Room
-  socket.on("voice_room:join", async (data: { roomId: string; user?: any; isHost?: boolean; customSeats?: number; roomTitle?: string; stealth?: boolean; silent?: boolean; resync?: boolean }) => {
+  socket.on("voice_room:join", async (data: { roomId: string; user?: any; isHost?: boolean; customSeats?: number; roomTitle?: string; stealth?: boolean; silent?: boolean; resync?: boolean; supportsSpeechActivity?: boolean }) => {
     try {
       const rawRoomId = String(data?.roomId || "").trim();
       if (!rawRoomId) return;
@@ -686,10 +705,26 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
       const authUserDbId = String((user as any)?.id || (user as any)?._id || "").trim();
       const authUserNumId = String(user?.userId || "").trim();
+      const joinScopeCandidates = [
+        roomId,
+        rawRoomId,
+        String(roomDocument?._id || ""),
+        String(roomDocument?.channelName || ""),
+        String(roomDocument?.ownerId || ""),
+      ].filter(Boolean);
+      const joinScopedPowers = await getUserOfficialPowers(
+        authUserNumId || authUserDbId,
+        joinScopeCandidates,
+      );
       const isGlobalManager = Boolean(
-        userData?.isGlobalRoomManager ||
-        userData?.officialPowers?.isGlobalRoomManager ||
-        explicitRoomPowers(user as any).isGlobalRoomManager
+        joinScopedPowers?.isGlobalRoomManager ||
+        joinScopedPowers?.isFullPower,
+      );
+      const canBypassRoomLock = Boolean(
+        isGlobalManager ||
+        joinScopedPowers?.isFullPower ||
+        joinScopedPowers?.canGhostEntry ||
+        joinScopedPowers?.canBypassRoomLock,
       );
 
       const authorizedHost = isRoomOwner({
@@ -705,14 +740,14 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         (roomDocument.channelName ? await redis.get(`room_pin_grant:${String(roomDocument.channelName)}:${authUserDbId}`) : null) ||
         (roomDocument.channelName && authUserNumId ? await redis.get(`room_pin_grant:${String(roomDocument.channelName)}:${authUserNumId}`) : null)
       ) : null;
-      if (roomDocument && !authorizedHost && !isGlobalManager && !canEnterLockedRoom(roomDocument, { id: authUserDbId, _id: authUserDbId, userId: authUserNumId }, pinGrant, isGlobalManager)) {
+      if (roomDocument && !authorizedHost && !canBypassRoomLock && !canEnterLockedRoom(roomDocument, { id: authUserDbId, _id: authUserDbId, userId: authUserNumId }, pinGrant, isGlobalManager, canBypassRoomLock)) {
         socket.emit('voice_room:error', { roomId, message: 'Enter the room PIN before joining.', code: 'ROOM_PIN_REQUIRED' });
         return;
       }
       // 24-hour ban check
       try {
         const isBanned24h = await redis.get(`voice_room_ban24h:${roomId}:${userData.userId}`);
-        if (isBanned24h && !isGlobalManager) {
+        if (isBanned24h && !isGlobalManager && !joinScopedPowers?.hasRoomImmunity) {
           socket.emit("voice_room:error", {
             message: "Aap is room se 24 ghante ke liye banned hain. (You are banned from this room for 24 hours)",
             code: "BANNED_24H"
@@ -787,11 +822,62 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
       const state = await getVoiceRoomState(roomId, data.customSeats || 8, authorizedHost ? userData : null);
       if (!state.onlineUsers) state.onlineUsers = {};
+      const stateScopeTargets = [
+        ...joinScopeCandidates,
+        String(state?.hostUser?.userId || ""),
+        String(state?.seats?.[0]?.user?.userId || ""),
+      ].filter(Boolean);
+      const scopedPowers = await getUserOfficialPowers(
+        String(userData.userId || authUserNumId || authUserDbId),
+        stateScopeTargets,
+      );
+      const hasGhostPower = Boolean(
+        scopedPowers?.isGlobalRoomManager ||
+        scopedPowers?.isFullPower ||
+        scopedPowers?.canGhostEntry,
+      );
+      const stealthPref = data?.stealth !== undefined
+        ? Boolean(data.stealth)
+        : Boolean(scopedPowers?.ghostSettings?.stealthEnabled);
+      const isStealth = Boolean(hasGhostPower && stealthPref && !authorizedHost);
+      const shouldHideEntryFrame = Boolean(
+        isStealth ||
+        (hasAnyOfficialPowerAccess({ officialPowers: scopedPowers, isGlobalRoomManager: scopedPowers?.isGlobalRoomManager }) &&
+          scopedPowers?.ghostSettings?.hideEntryAndFrame === true),
+      );
+      if (shouldHideEntryFrame) {
+        Object.assign(userData, {
+          equippedFrame: null,
+          equippedFrameAsset: null,
+          frameId: null,
+          equippedAvatarFrame: null,
+          equippedEntry: null,
+          equippedEntryAsset: null,
+          equippedEntryEffect: null,
+          equippedEntryTag: null,
+          equippedEntrance: null,
+          equippedEntranceAsset: null,
+          equippedVehicle: null,
+          equippedVehicleAsset: null,
+          equippedTassel: null,
+          equippedTasselAsset: null,
+          equippedVipId: null,
+          equippedSvipId: null,
+          isSvip: false,
+          svipLevel: null,
+          officialBadge: null,
+          uniqueIdBadge: null,
+        });
+      }
+      (userData as any).officialPowers = scopedPowers;
+      (userData as any).isGlobalRoomManager = Boolean(scopedPowers?.isGlobalRoomManager);
+
       const timerKey = `${roomId}:${userData.userId}`;
       const reconnectingDuringGrace = disconnectGraceTimers.has(timerKey);
       const previousPresence = state.onlineUsers[userData.userId];
       const localRoomSockets = io.sockets?.adapter?.rooms?.get?.(socketRoomChannel);
       const wasOnline = Boolean(
+        !isStealth &&
         previousPresence &&
         (previousPresence.socketId === socket.id ||
           Boolean(previousPresence.socketId && localRoomSockets?.has?.(String(previousPresence.socketId))) ||
@@ -800,9 +886,15 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const membershipId = wasOnline
         ? String((previousPresence as any)?.membershipId || `${previousPresence?.socketId || socket.id}:${Date.now()}`)
         : `${socket.id}:${Date.now()}`;
-      // Rebind the reconnecting user's presence before stale presence cleanup.
-      // This keeps their occupied seat when they return during the grace window.
-      state.onlineUsers[userData.userId] = { ...userData, socketId: socket.id, membershipId };
+      if (isStealth) {
+        if (state.onlineUsers[userData.userId]) {
+          delete state.onlineUsers[userData.userId];
+        }
+      } else {
+        // Rebind the reconnecting user's presence before stale presence cleanup.
+        // This keeps their occupied seat when they return during the grace window.
+        state.onlineUsers[userData.userId] = { ...userData, socketId: socket.id, membershipId };
+      }
       if (reconnectingDuringGrace) {
         clearTimeout(disconnectGraceTimers.get(timerKey)!);
         disconnectGraceTimers.delete(timerKey);
@@ -899,24 +991,21 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         }
       }
 
-      const userPowers = userData?.officialPowers || explicitRoomPowers(user as any);
-      const hasGhostPower = Boolean(userPowers?.canGhostEntry);
-      const isStealth = Boolean(
-        (isGlobalManager || hasGhostPower) &&
-        data?.stealth === true
-      );
       if (isStealth) {
         shouldBroadcastJoin = false;
         (socket as any).isStealth = true;
-      }
-
-      if (!isStealth) {
+        if (state.onlineUsers && state.onlineUsers[userData.userId]) {
+          delete state.onlineUsers[userData.userId];
+        }
+      } else {
+        (socket as any).isStealth = false;
         state.onlineUsers[userData.userId] = {
           ...userData,
           socketId: socket.id,
           membershipId,
         };
       }
+      (socket as any).voiceUser = userData;
 
       // On room join/rejoin, clear any leftover mute for this user so they do not stay permanently muted
       state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== String(userData.userId));
@@ -926,7 +1015,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           : seat,
       );
 
-      if (isGlobalManager) {
+      if (scopedPowers?.hasRoomImmunity || isGlobalManager) {
         state.bannedChatUsers = (state.bannedChatUsers || []).filter((id) => String(id) !== String(userData.userId));
         state.seats = state.seats.map((seat) =>
           String(seat.user?.userId || '') === String(userData.userId)
@@ -1166,6 +1255,92 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         });
       }
 
+      // Initialize/sync 10-minute room inactivity tracker
+      const existingTracker = (socket as any).inactivityState;
+      const trackerNow = Date.now();
+      const myJoinedSeat = state.seats.find((s) => String(s.user?.userId || '') === String(userData.userId));
+      const isSeatedNow = Boolean(myJoinedSeat);
+      const isMutedNow = Boolean(myJoinedSeat?.isMuted);
+      if (!existingTracker || existingTracker.roomId !== roomId) {
+        (socket as any).inactivityState = {
+          roomId,
+          userId: String(userData.userId || ''),
+          isExempt: Boolean(authorizedHost || isGlobalManager || isStealth),
+          supportsSpeechCheck: Boolean(data?.supportsSpeechActivity),
+          isSeated: isSeatedNow,
+          isMuted: isMutedNow,
+          unseatedSince: isSeatedNow ? null : trackerNow,
+          seatedSince: isSeatedNow ? trackerNow : null,
+          mutedSince: isSeatedNow && isMutedNow ? trackerNow : null,
+          lastSpokeAt: isSeatedNow ? trackerNow : null,
+        };
+      } else {
+        existingTracker.isExempt = Boolean(authorizedHost || isGlobalManager || isStealth);
+        if (data?.supportsSpeechActivity) existingTracker.supportsSpeechCheck = true;
+      }
+
+      if (!inactivityInterval) {
+        let evaluatingInactivity = false;
+        inactivityInterval = setInterval(async () => {
+          if (evaluatingInactivity || !socket.connected) return;
+          const tracker = (socket as any).inactivityState;
+          if (!tracker || tracker.isExempt || !tracker.roomId || String((socket as any).voiceRoomId || '') !== tracker.roomId) {
+            return;
+          }
+          evaluatingInactivity = true;
+          try {
+            const curState = await getVoiceRoomState(tracker.roomId);
+            const liveSeat = curState.seats.find((s) => String(s.user?.userId || '') === String(tracker.userId));
+            const liveSeated = Boolean(liveSeat);
+            const liveMuted = Boolean(liveSeat?.isMuted);
+            const nowTs = Date.now();
+            if (liveSeated && !tracker.isSeated) {
+              tracker.unseatedSince = null;
+              tracker.seatedSince = nowTs;
+              tracker.lastSpokeAt = nowTs;
+              tracker.mutedSince = liveMuted ? nowTs : null;
+            } else if (!liveSeated && tracker.isSeated) {
+              tracker.unseatedSince = nowTs;
+              tracker.seatedSince = null;
+              tracker.mutedSince = null;
+              tracker.lastSpokeAt = null;
+            } else if (liveSeated) {
+              if (liveMuted && !tracker.isMuted) tracker.mutedSince = nowTs;
+              else if (!liveMuted && tracker.isMuted) tracker.mutedSince = null;
+            }
+            tracker.isSeated = liveSeated;
+            tracker.isMuted = liveMuted;
+
+            const evalRes = evaluateRoomInactivity({
+              now: nowTs,
+              isExempt: tracker.isExempt,
+              isSeated: liveSeated,
+              isMuted: liveMuted,
+              unseatedSince: tracker.unseatedSince,
+              seatedSince: tracker.seatedSince,
+              mutedSince: tracker.mutedSince,
+              lastSpokeAt: tracker.lastSpokeAt,
+              supportsSpeechCheck: Boolean(tracker.supportsSpeechCheck),
+            });
+            if (evalRes.shouldKick) {
+              const exitRoomId = tracker.roomId;
+              resetInactivityTracker();
+              socket.emit("voice_room:force_leave", {
+                roomId: exitRoomId,
+                code: "INACTIVITY_TIMEOUT",
+                reason: evalRes.message || "Removed from room due to 10 minutes of inactivity.",
+              });
+              await handleUserLeave(true, { roomId: exitRoomId, user: (socket as any).voiceUser || user });
+            }
+          } catch (inactErr) {
+            console.warn("[VoiceRoom] Inactivity monitor warning:", inactErr);
+          } finally {
+            evaluatingInactivity = false;
+          }
+        }, 15000);
+        inactivityInterval.unref?.();
+      }
+
       console.log(`[VoiceRoom] User ${userData.name} (${userData.userId}) joined room ${roomId}`);
       });
     } catch (err: any) {
@@ -1272,6 +1447,17 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_updated", updatePayload);
       }
 
+      const tracker = (socket as any).inactivityState;
+      if (tracker && tracker.roomId === roomId) {
+        const seatNow = Date.now();
+        tracker.isSeated = true;
+        tracker.isMuted = false;
+        tracker.unseatedSince = null;
+        tracker.seatedSince = seatNow;
+        tracker.lastSpokeAt = seatNow;
+        tracker.mutedSince = null;
+      }
+
       console.log(`[VoiceRoom] ${userData.name} took seat #${seatIndex + 1} in room ${roomId}`);
       });
     } catch (err: any) {
@@ -1324,6 +1510,15 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_updated", leaveSeatPayload);
         }
         io.to(socketRoomChannel).emit("voice_room:force_mute", { roomId, targetUserId, isMuted: true });
+        const tracker = (socket as any).inactivityState;
+        if (tracker && tracker.roomId === roomId) {
+          tracker.isSeated = false;
+          tracker.isMuted = true;
+          tracker.unseatedSince = Date.now();
+          tracker.seatedSince = null;
+          tracker.mutedSince = null;
+          tracker.lastSpokeAt = null;
+        }
       }
       });
     } catch (err: any) {
@@ -1356,7 +1551,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
 
       const targetUserId = String(targetSeat.user?.userId || "");
-      const isProtectedManager = targetUserId ? await isGlobalRoomManagerId(targetUserId) : false;
+      const isProtectedManager = targetUserId ? await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId]) : false;
       if (isProtectedManager && !isOwnSeat && Boolean(data.isMuted)) {
         socket.emit("voice_room:error", { message: "Global room managers cannot be muted by other room users" });
         return;
@@ -1399,6 +1594,11 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       };
 
       io.to(socketRoomChannel).emit("voice_room:seat_muted", mutePayload);
+      if (isOwnSeat && (socket as any).inactivityState?.roomId === roomId) {
+        const tracker = (socket as any).inactivityState;
+        tracker.isMuted = nextMuted;
+        tracker.mutedSince = nextMuted ? Date.now() : null;
+      }
       if (isModerator || (isProtectedManager && isOwnSeat && !nextMuted)) {
         io.to(socketRoomChannel).emit("voice_room:moderation_state", {
           roomId,
@@ -1438,8 +1638,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       if (state.seats[seatIndex]) {
         const isLocked = Boolean(data.isLocked);
         const seatedUserId = String(state.seats[seatIndex].user?.userId || '');
-        if (isLocked && seatedUserId && (await isGlobalRoomManagerId(seatedUserId))) {
-          socket.emit("voice_room:error", { message: "Global room managers cannot be removed or locked out of a seat" });
+        if (isLocked && seatedUserId && (await isProtectedRoomUserId(seatedUserId, [roomId, rawRoomId]))) {
+          socket.emit("voice_room:error", { message: "Protected official power holders cannot be removed or locked out of a seat" });
           return;
         }
         const removedUserId = isLocked ? String(state.seats[seatIndex].user?.userId || "") : "";
@@ -1498,7 +1698,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const occupiedGuestSeats = state.seats.filter((seat) => seat.seatIndex !== 0 && seat.user?.userId);
       const protectedManagerIds = new Set(
         (await Promise.all(occupiedGuestSeats.map(async (seat) =>
-          (await isGlobalRoomManagerId(String(seat.user!.userId))) ? String(seat.user!.userId) : ''
+          (await isProtectedRoomUserId(String(seat.user!.userId), [roomId, rawRoomId])) ? String(seat.user!.userId) : ''
         ))).filter(Boolean),
       );
       const removedUsers = isLocked
@@ -1727,12 +1927,12 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const roomId = normalizeRoomId(rawRoomId);
       const state = await getVoiceRoomState(roomId);
       const targetUserId = resolveRoomUserId(state, requestedTargetUserId);
-      const canAssignAdmins = (await isRoomOwnerSocket(socket, roomId, rawRoomId)) || (await isGlobalRoomManagerSocket(socket));
+      const canAssignAdmins = (await isRoomOwnerSocket(socket, roomId, rawRoomId)) || (await isGlobalRoomManagerSocket(socket, [roomId, rawRoomId]));
       if (!canAssignAdmins) {
         socket.emit("voice_room:error", { message: "Only the room owner can assign room admins" });
         return;
       }
-      if (await isGlobalRoomManagerId(targetUserId)) {
+      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
         socket.emit("voice_room:error", { message: "Global room manager access cannot be changed from a room" });
         return;
       }
@@ -1774,8 +1974,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         socket.emit("voice_room:error", { message: "The room owner cannot be banned from chat" });
         return;
       }
-      if (await isGlobalRoomManagerId(targetUserId)) {
-        socket.emit("voice_room:error", { message: "Global room managers cannot be banned from chat" });
+      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
+        socket.emit("voice_room:error", { message: "Protected official power holders cannot be banned from chat" });
         return;
       }
 
@@ -1812,8 +2012,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         socket.emit("voice_room:error", { message: "The room owner cannot be muted by room moderation" });
         return;
       }
-      if (await isGlobalRoomManagerId(targetUserId)) {
-        socket.emit("voice_room:error", { message: "Global room managers cannot be muted" });
+      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
+        socket.emit("voice_room:error", { message: "Protected official power holders cannot be muted" });
         return;
       }
 
@@ -1863,7 +2063,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
       const senderId = String((socket as any).voiceUser?.userId || user?.userId || "");
       const state = await getVoiceRoomState(roomId);
-      if (state.bannedChatUsers?.includes(senderId) && !(await isGlobalRoomManagerSocket(socket))) {
+      if (state.bannedChatUsers?.includes(senderId) && !(await isProtectedRoomUserId(senderId, [roomId, rawRoomId]))) {
         socket.emit("voice_room:error", {
           message: "You are currently muted from chat in this room.",
           code: "ROOM_CHAT_BANNED",
@@ -2241,7 +2441,19 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     }
   };
 
-  socket.on("voice_room:leave", (data?: any) => handleUserLeave(true, data));
+  socket.on("voice_room:speaking_activity", (data?: { roomId?: string }) => {
+    const tracker = (socket as any).inactivityState;
+    if (!tracker) return;
+    const rawRid = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
+    if (!rawRid || normalizeRoomId(rawRid) !== tracker.roomId) return;
+    tracker.supportsSpeechCheck = true;
+    tracker.lastSpokeAt = Date.now();
+  });
+
+  socket.on("voice_room:leave", (data?: any) => {
+    resetInactivityTracker();
+    return handleUserLeave(true, data);
+  });
   socket.on("disconnect", () => handleUserLeave(false));
 
   // 9.1 Moderation: Remove User from Seat to Audience (User stays in room & can re-join later)
@@ -2262,8 +2474,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         socket.emit("voice_room:error", { message: "That user is not currently seated in this room" });
         return;
       }
-      if (await isGlobalRoomManagerId(targetUserId)) {
-        socket.emit("voice_room:error", { message: "Global room managers cannot be removed from seats" });
+      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
+        socket.emit("voice_room:error", { message: "Protected official power holders cannot be removed from seats" });
         return;
       }
       if (targetUserId === String(state.seats[0]?.user?.userId || "") || normalizeRoomId(targetUserId) === roomId) {
@@ -2334,8 +2546,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         socket.emit("voice_room:error", { message: "That user is not currently in this room" });
         return;
       }
-      if (await isGlobalRoomManagerId(targetUserId)) {
-        socket.emit("voice_room:error", { message: "Global room managers cannot be kicked from rooms" });
+      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
+        socket.emit("voice_room:error", { message: "Protected official power holders cannot be kicked from rooms" });
         return;
       }
       if (targetUserId === String(state.seats[0]?.user?.userId || "") || normalizeRoomId(targetUserId) === roomId) {
@@ -3305,4 +3517,68 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       if (typeof callback === "function") callback({ success: false, message: err?.message });
     }
   });
+};
+
+export const syncUserPresenceInActiveVoiceRooms = async (
+  targetUserId: string,
+  ghostSettings?: { stealthEnabled?: boolean; hideEntryAndFrame?: boolean },
+): Promise<void> => {
+  const cleanId = String(targetUserId || '').trim();
+  if (!cleanId) return;
+  try {
+    const { getIOOptional } = await import('./index');
+    const ioInstance = getIOOptional();
+    const keys = await redis.keys('voice_room_state:*');
+    for (const key of keys) {
+      const raw = await redis.get(key);
+      if (!raw) continue;
+      const state: VoiceRoomState = JSON.parse(raw);
+      const roomId = normalizeRoomId(state.roomId);
+      const roomChannel = `voice_room_channel:${roomId}`;
+      let changed = false;
+
+      if (ghostSettings?.stealthEnabled && state.onlineUsers && state.onlineUsers[cleanId]) {
+        delete state.onlineUsers[cleanId];
+        changed = true;
+      }
+
+      if (Array.isArray(state.seats)) {
+        state.seats = state.seats.map((seat) => {
+          if (seat?.user && String(seat.user.userId) === cleanId && ghostSettings?.hideEntryAndFrame) {
+            changed = true;
+            return {
+              ...seat,
+              user: {
+                ...seat.user,
+                equippedFrame: null,
+                equippedFrameAsset: null,
+                frameId: null,
+                equippedAvatarFrame: null,
+                equippedEntry: null,
+                equippedEntryAsset: null,
+                equippedEntryEffect: null,
+                equippedVipId: null,
+                equippedSvipId: null,
+                isSvip: false,
+                svipLevel: null,
+              },
+            };
+          }
+          return seat;
+        });
+      }
+
+      if (changed) {
+        await saveVoiceRoomState(state);
+        ioInstance?.to(roomChannel).emit('voice_room:presence_sync', {
+          roomId,
+          onlineCount: Object.keys(state.onlineUsers || {}).length,
+          onlineUsers: Object.values(state.onlineUsers || {}),
+          seats: state.seats,
+        });
+      }
+    }
+  } catch (err: any) {
+    console.warn('[syncUserPresenceInActiveVoiceRooms] Warning:', err?.message);
+  }
 };

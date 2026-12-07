@@ -20,6 +20,7 @@ import {
   toggleVipStatus,
   toggleSvipStatus,
   grantVipToUser,
+  revokeVipFromUser,
 } from '../controllers/vip.controller';
 import { verifyToken } from '../middlewares/authorize.middleware';
 
@@ -54,8 +55,9 @@ router.patch('/admin/svip/:id', verifyToken, updateSvipTier);
 router.patch('/admin/svip/:id/toggle', verifyToken, toggleSvipStatus);
 router.delete('/admin/svip/:id', verifyToken, deleteSvipTier);
 
-// Admin Direct VIP / SVIP Grant Tool
+// Admin Direct VIP / SVIP Grant & Revoke Tool
 router.post('/admin/grant', verifyToken, grantVipToUser);
+router.post('/admin/revoke', verifyToken, revokeVipFromUser);
 
 export const vipRouter = router;
 export default router;

@@ -6,9 +6,13 @@ import { NEW_ECONOMY } from '../economy/rules';
 
 test('hierarchy invitations allow lower roles and deny same/higher roles', () => {
   assert.equal(canInviteRole('operator', 'superAdmin'), true);
+  assert.equal(canInviteRole('bdLeader', 'bd'), true);
+  assert.equal(canInviteRole('bdLeader', 'agency'), true);
+  assert.equal(canInviteRole('bdLeader', 'host'), true);
   assert.equal(canInviteRole('bd', 'agency'), true);
+  assert.equal(canInviteRole('bd', 'host'), true);
   assert.equal(canInviteRole('agency', 'host'), true);
-  for (const [a, b] of [['agency', 'bd'], ['bd', 'bd'], ['host', 'agency'], ['user', 'host'], ['admin', 'owner']]) assert.equal(canInviteRole(a, b), false);
+  for (const [a, b] of [['agency', 'agency'], ['agency', 'bd'], ['bd', 'bd'], ['bd', 'bdLeader'], ['bdLeader', 'bdLeader'], ['host', 'agency'], ['user', 'host'], ['admin', 'owner']]) assert.equal(canInviteRole(a, b), false);
 });
 test('app-only BD/Agency flags require a trusted approved option', () => {
   assert.equal(effectiveTeamRole({ role: 'user', appRole: 'bd', hasAppOption: true, isBD: true }), 'bd');

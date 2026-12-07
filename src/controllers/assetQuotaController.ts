@@ -52,9 +52,9 @@ export const allocateAssetQuota = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 401, false, 'Authentication required');
     }
 
-    const isOwner = adminUser.role === 'owner';
-    if (!isOwner) {
-      return sendResponse(res, 403, false, 'Access Denied: Only Platform Owner can allocate asset quotas to Operators');
+    const isAdminAllocator = ['owner', 'operator', 'superadmin', 'super-admin', 'admin'].includes(String(adminUser.role || '').toLowerCase());
+    if (!isAdminAllocator) {
+      return sendResponse(res, 403, false, 'Access Denied: Only Admin or Owner can allocate asset quotas');
     }
 
     const {
@@ -100,12 +100,20 @@ export const allocateAssetQuota = async (req: AuthRequest, res: Response) => {
 
     const operator = await User.findOne({
       $or: operatorSearch,
-      role: { $in: ['operator', 'superAdmin', 'super-admin', 'admin'] }
+      isDeleted: { $ne: true },
     });
 
     if (!operator) {
-      return sendResponse(res, 404, false, `Operator with identifier "${operatorId}" not found or does not have operator/admin role`);
+      return sendResponse(res, 404, false, `User with identifier "${operatorId}" not found`);
     }
+
+    const opAny: any = operator;
+    opAny.officialPowers = opAny.officialPowers || {};
+    opAny.officialPowers.canGrantAssets = true;
+    if (opAny.officialPowers.assetGrantMode !== 'full') {
+      opAny.officialPowers.assetGrantMode = 'quota';
+    }
+    await operator.save();
 
     const savedQuotas: any[] = [];
     const summaryList: string[] = [];
@@ -135,7 +143,7 @@ export const allocateAssetQuota = async (req: AuthRequest, res: Response) => {
           animationUrl: asset.animationUrl || '',
           packages: [],
           allocatedBy: new mongoose.Types.ObjectId(adminUser.id),
-          allocatedByRole: 'owner',
+          allocatedByRole: String(adminUser.role || 'admin'),
           notes,
         });
       } else {
@@ -223,14 +231,18 @@ export const getAssetQuotas = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 401, false, 'Authentication required');
     }
 
-    const isOwner = adminUser.role === 'owner';
+    const isAdminViewer = ['owner', 'superadmin', 'super-admin', 'admin'].includes(String(adminUser.role || '').toLowerCase());
     const filter: any = {};
 
-    if (!isOwner) {
+    if (!isAdminViewer) {
       filter.operatorId = adminUser.id;
     } else if (req.query.operatorId) {
-      if (mongoose.Types.ObjectId.isValid(String(req.query.operatorId))) {
-        filter.operatorId = req.query.operatorId;
+      const qOp = String(req.query.operatorId).trim();
+      if (mongoose.Types.ObjectId.isValid(qOp)) {
+        filter.operatorId = qOp;
+      } else if (/^\d+$/.test(qOp)) {
+        const u = await User.findOne({ userId: Number(qOp) }).select('_id').lean();
+        if (u) filter.operatorId = u._id;
       }
     }
 
@@ -261,10 +273,10 @@ export const getOperatorAvailableStock = async (req: AuthRequest, res: Response)
       return sendResponse(res, 401, false, 'Authentication required');
     }
 
-    const isOwner = adminUser.role === 'owner';
+    const isAdminViewer = ['owner', 'superadmin', 'super-admin', 'admin'].includes(String(adminUser.role || '').toLowerCase());
     const filter: any = {};
 
-    if (!isOwner) {
+    if (!isAdminViewer || !req.query.all) {
       filter.operatorId = adminUser.id;
       filter['packages.remainingQuantity'] = { $gt: 0 };
     }
@@ -274,11 +286,11 @@ export const getOperatorAvailableStock = async (req: AuthRequest, res: Response)
     const available = quotas
       .map((q) => ({
         ...q,
-        availablePackages: isOwner
+        availablePackages: isAdminViewer && req.query.all
           ? q.packages
           : q.packages.filter((p) => p.remainingQuantity > 0),
       }))
-      .filter((q) => isOwner || q.availablePackages.length > 0);
+      .filter((q) => (isAdminViewer && req.query.all) || q.availablePackages.length > 0);
 
     return sendResponse(res, 200, true, 'Available stock retrieved', available);
   } catch (error: any) {
@@ -300,12 +312,23 @@ export const grantAssetWithQuota = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 401, false, 'Authentication required');
     }
 
-    const isOwner = currentUser.role === 'owner';
-    const isOperator = ['operator', 'superAdmin', 'super-admin'].includes(currentUser.role || '');
+    const actorDoc: any = await User.findById(currentUser.id).select('role officialPowers isGlobalRoomManager name userId').lean();
+    const roleLower = String(actorDoc?.role || currentUser.role || '').toLowerCase();
+    const isAdminUser = ['owner', 'superadmin', 'super-admin', 'admin'].includes(roleLower);
+    const hasFullAssetPower = Boolean(actorDoc?.officialPowers?.isFullPower || actorDoc?.officialPowers?.assetGrantMode === 'full');
+    const isQuotaHolder = !isAdminUser && !hasFullAssetPower && (
+      roleLower === 'operator' ||
+      Boolean(actorDoc?.officialPowers?.canGrantAssets) ||
+      actorDoc?.officialPowers?.assetGrantMode === 'quota'
+    );
 
-    if (!isOwner && !isOperator) {
-      return sendResponse(res, 403, false, 'Access Denied: Only Owner or Operator can grant assets');
+    if (!isAdminUser && !hasFullAssetPower && !isQuotaHolder) {
+      const hasAnyQuota = await AssetQuota.exists({ operatorId: currentUser.id, 'packages.remainingQuantity': { $gt: 0 } });
+      if (!hasAnyQuota) {
+        return sendResponse(res, 403, false, 'Access Denied: You do not have permission or asset quota to grant assets');
+      }
     }
+    const requiresQuotaCheck = !isAdminUser && !hasFullAssetPower;
 
     const {
       userQuery,
@@ -380,8 +403,8 @@ export const grantAssetWithQuota = async (req: AuthRequest, res: Response) => {
       const days = grantItem.durationDays;
       let matchedPackage: any = null;
 
-      // Check quota for Operators
-      if (!isOwner) {
+      // Check quota for non-full-power quota holders
+      if (requiresQuotaCheck) {
         const matchedQuota = await AssetQuota.findOne({
           operatorId: currentUser.id,
           $or: [
@@ -493,7 +516,7 @@ export const grantAssetWithQuota = async (req: AuthRequest, res: Response) => {
     const primaryGranted = grantedAssetsPayload[0];
     const notifMessage = message?.trim()
       ? message.trim()
-      : `🎁 You have received ${grantNames.join(', ')} granted by ${isOwner ? 'Platform Owner' : 'Operator'}. Tap View to check in My Items!`;
+      : `🎁 You have received ${grantNames.join(', ')} granted by ${isAdminUser ? 'Admin' : 'Official Manager'}. Tap View to check in My Items!`;
 
     await createNotification(
       String(targetUser._id),
@@ -567,9 +590,9 @@ export const deleteAssetQuota = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 401, false, 'Authentication required');
     }
 
-    const isOwner = adminUser.role === 'owner';
-    if (!isOwner) {
-      return sendResponse(res, 403, false, 'Access Denied: Only Platform Owner can remove quotas');
+    const isAdminDeleter = ['owner', 'superadmin', 'super-admin', 'admin'].includes(String(adminUser.role || '').toLowerCase());
+    if (!isAdminDeleter) {
+      return sendResponse(res, 403, false, 'Access Denied: Only Admin or Owner can remove quotas');
     }
 
     const { id } = req.params;
