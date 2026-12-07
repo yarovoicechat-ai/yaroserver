@@ -205,6 +205,12 @@ router.get('/search', async (req: Request, res: Response) => {
             { userName: regex },
             { meethiId: regex },
             { phoneNumber: regex },
+            { equippedVipId: regex },
+            { customDisplayId: regex },
+            { equippedCustomId: regex },
+            { displayId: regex },
+            { uniqueId: regex },
+            { officialDisplayId: regex },
             {
                 $expr: {
                     $regexMatch: {
@@ -240,7 +246,7 @@ router.get('/search', async (req: Request, res: Response) => {
         };
 
         const matchingUsers = await User.find(userFilter)
-            .select('userId meethiId name userName image avatar gender level isOnline role isVerified isActive bio languages audioPrice videoPrice')
+            .select('userId meethiId customDisplayId equippedCustomId equippedVipId displayId uniqueId name userName image avatar gender level isOnline role isVerified isActive bio languages audioPrice videoPrice')
             .sort({ isOnline: -1, role: 1, createdAt: -1 })
             .limit(limitNum)
             .lean();

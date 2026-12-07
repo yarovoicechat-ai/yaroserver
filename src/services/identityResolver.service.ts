@@ -123,21 +123,28 @@ export class IdentityResolverService {
 
     if (!userDoc) return null;
 
-    const permanentNumericId = Number(userDoc.userId);
+    const rawNumericId = Number(userDoc.userId);
+    const hasNumericUserId = Number.isFinite(rawNumericId) && rawNumericId > 0;
+    const permanentNumericId = hasNumericUserId ? rawNumericId : 0;
+    const fallbackIdStr = hasNumericUserId
+      ? String(rawNumericId)
+      : String(userDoc.userId || userDoc.meethiId || userDoc._id || '').trim();
     const now = new Date();
 
     // Query active non-expired entitlements in real-time
-    const activeEntitlements: IIdentityEntitlement[] = await IdentityEntitlement.find({
-      userId: permanentNumericId,
-      status: 'active',
-      startsAt: { $lte: now },
-      expiresAt: { $gt: now },
-    }).lean();
+    const activeEntitlements: IIdentityEntitlement[] = hasNumericUserId
+      ? await IdentityEntitlement.find({
+          userId: permanentNumericId,
+          status: 'active',
+          startsAt: { $lte: now },
+          expiresAt: { $gt: now },
+        }).lean()
+      : [];
 
     // 1. Official ID Resolution (Priority over custom vanity ID)
     const officialEntitlement = activeEntitlements.find(e => e.type === 'official_id');
     const isOfficial = Boolean(officialEntitlement);
-    let effectiveDisplayId = String(permanentNumericId);
+    let effectiveDisplayId = fallbackIdStr;
     let officialBadge: any = null;
 
     if (isOfficial && officialEntitlement) {

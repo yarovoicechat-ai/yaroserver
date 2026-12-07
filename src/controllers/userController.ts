@@ -226,6 +226,7 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
         { equippedCustomId: searchRegex },
         { displayId: searchRegex },
         { uniqueId: searchRegex },
+        { officialDisplayId: searchRegex },
         {
           $expr: {
             $regexMatch: {
@@ -279,8 +280,8 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
 
         if (targetRole && targetRole !== 'all') {
           filter.role = targetRole;
-        } else if (!status) {
-          // Exclude Admin Panel Staff roles from regular user management list only when not filtering by status
+        } else if (!status && !String(search || '').trim()) {
+          // Exclude Admin Panel Staff roles from default browsing list unless explicitly searched or filtered by status/role
           filter.role = { $nin: PANEL_ACCOUNT_ROLES };
         }
 
@@ -324,6 +325,7 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
             { equippedCustomId: searchRegex },
             { displayId: searchRegex },
             { uniqueId: searchRegex },
+            { officialDisplayId: searchRegex },
             {
               $expr: {
                 $regexMatch: {
