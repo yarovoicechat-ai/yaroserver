@@ -341,7 +341,7 @@ export class HierarchyScopeService {
       };
     }
 
-    // Operator: visible to requests in this Operator's branch (excluding Owner direct referrals) + direct unassigned applications
+    // Operator: visible to requests in this Operator's branch (excluding Owner direct referrals) + unassigned public/app applications
     if (normRole === 'operator') {
       return {
         role: { $ne: 'owner' },
@@ -354,13 +354,14 @@ export class HierarchyScopeService {
           { 'referrer.referrerId': userId },
           { 'roleData.operatorId': userId },
           { 'roleData.hierarchyPath': { $regex: userId } },
-          { createdBy: { $in: ['public', 'recruitment_sync', '', null] } },
+          { createdBy: { $in: ['public', 'recruitment_sync', 'public_recruitment', 'app_host_apply', 'self_registration', 'system_sync', '', null] } },
+          { createdByRole: 'public' },
           { referralUserId: { $in: ['', null, undefined] } }
         ]
       };
     }
 
-    // Super Admin: visible strictly to requests in this Super Admin's branch + direct unassigned applications
+    // Super Admin: visible strictly to requests in this Super Admin's branch + unassigned public/app applications
     if (normRole === 'superadmin') {
       return {
         $or: [
@@ -371,13 +372,14 @@ export class HierarchyScopeService {
           { 'referrer.referrerId': userId },
           { 'roleData.superAdminId': userId },
           { 'roleData.hierarchyPath': { $regex: userId } },
-          { createdBy: { $in: ['public', 'recruitment_sync', '', null] } },
+          { createdBy: { $in: ['public', 'recruitment_sync', 'public_recruitment', 'app_host_apply', 'self_registration', 'system_sync', '', null] } },
+          { createdByRole: 'public' },
           { referralUserId: { $in: ['', null, undefined] } }
         ]
       };
     }
 
-    // Admin: visible strictly to requests in this Admin's branch + direct unassigned applications
+    // Admin: visible strictly to requests in this Admin's branch + unassigned public/app applications
     if (normRole === 'admin') {
       return {
         $or: [
@@ -388,7 +390,8 @@ export class HierarchyScopeService {
           { 'referrer.referrerId': userId },
           { 'roleData.adminId': userId },
           { 'roleData.hierarchyPath': { $regex: userId } },
-          { createdBy: { $in: ['public', 'recruitment_sync', '', null] } },
+          { createdBy: { $in: ['public', 'recruitment_sync', 'public_recruitment', 'app_host_apply', 'self_registration', 'system_sync', '', null] } },
+          { createdByRole: 'public' },
           { referralUserId: { $in: ['', null, undefined] } }
         ]
       };

@@ -687,168 +687,201 @@ export const createRequest = async (req: AuthRequest, res: Response) => {
   }
 };
 
+const ROLE_TO_REQ_TYPE_MAP: Record<string, string> = {
+  admin: 'Admin Request',
+  'country-manager': 'Country Manager Request',
+  countryManager: 'Country Manager Request',
+  'state-manager': 'State Manager Request',
+  stateManager: 'State Manager Request',
+  'bd-leader': 'BD Leader Request',
+  bdLeader: 'BD Leader Request',
+  bd: 'BD Request',
+  operator: 'Operator Request',
+  'super-admin': 'Super Admin Request',
+  superAdmin: 'Super Admin Request',
+  agency: 'Agency Request',
+  'customer-service': 'Customer Support Request',
+  customerSupport: 'Customer Support Request',
+  host: 'Host Request',
+  seller: 'Seller Request',
+  coinSeller: 'Seller Request',
+};
+
+let lastRequestSyncAt = 0;
+let inFlightRequestSync: Promise<void> | null = null;
+
+async function syncPendingRequestsAndPanelUsers() {
+  const now = Date.now();
+  if (now - lastRequestSyncAt < 30_000) return;
+  if (inFlightRequestSync) {
+    await inFlightRequestSync;
+    return;
+  }
+
+  inFlightRequestSync = (async () => {
+    try {
+      const [existingReqs, pendingApps, panelUsers] = await Promise.all([
+        RequestModel.find({})
+          .select('data.email data.officialEmail data.emailId data.meethiChatId data.mithiChatId')
+          .lean(),
+        RecruitmentApplication.find({})
+          .select('applicationId role status applicant roleData documents referrer')
+          .lean(),
+        User.find({
+          role: { $in: ['superAdmin', 'admin', 'agency', 'operator', 'coinSeller', 'customerSupport', 'countryManager', 'stateManager'] },
+          isDeleted: false,
+        })
+          .select('userId name email phoneNumber gender country role specialCode employeeCode referralCode referrerId referredBy referrerRole parentRole countryManagerId stateManagerId hierarchyPath createdAt createdBy createdByRole')
+          .lean(),
+      ]);
+
+      const knownEmails = new Set<string>();
+      const knownAppIds = new Set<string>();
+      for (const reqDoc of existingReqs as any[]) {
+        const d = reqDoc?.data || {};
+        for (const em of [d.email, d.officialEmail, d.emailId]) {
+          const clean = String(em || '').trim().toLowerCase();
+          if (clean) knownEmails.add(clean);
+        }
+        for (const aid of [d.meethiChatId, d.mithiChatId]) {
+          const clean = String(aid || '').trim();
+          if (clean) knownAppIds.add(clean);
+        }
+      }
+
+      const docsToInsert: any[] = [];
+      for (const app of pendingApps as any[]) {
+        const email = String(app.applicant?.email || app.roleData?.email || app.roleData?.officialEmail || '').trim().toLowerCase();
+        const appId = String(app.applicationId || '').trim();
+        if (!email && !appId) continue;
+        if ((email && knownEmails.has(email)) || (appId && knownAppIds.has(appId))) continue;
+        if (email) knownEmails.add(email);
+        if (appId) knownAppIds.add(appId);
+
+        const reqType = ROLE_TO_REQ_TYPE_MAP[app.role] || `${app.role} Request`;
+        docsToInsert.push({
+          requestType: reqType,
+          role: app.role,
+          workflowSteps: app.role === 'agency' ? ['Admin Review', 'Super Admin Review', 'Operator / Owner Approval'] : [],
+          referralCode: app.referrer?.code || '',
+          referralUserId: app.referrer?.referrerId ? app.referrer.referrerId.toString() : '',
+          referralOwner: app.referrer?.referrerName || '',
+          referralRole: app.referrer?.referrerRole || '',
+          data: {
+            name: app.applicant?.name || app.roleData?.name || app.roleData?.fullName || 'Applicant',
+            email,
+            phoneNumber: app.applicant?.phone || app.roleData?.phone || app.roleData?.mobileNo || '',
+            mobile: app.applicant?.phone || app.roleData?.phone || app.roleData?.mobileNo || '',
+            gender: app.applicant?.gender || app.roleData?.gender || 'other',
+            country: app.applicant?.country || app.roleData?.country || 'India',
+            city: app.applicant?.city || app.roleData?.city || '',
+            address: app.applicant?.address || app.roleData?.address || '',
+            experience: app.applicant?.experienceYears || app.roleData?.experienceYears || '',
+            referralCode: app.referrer?.code || app.roleData?.referralCode || '',
+            invitedBy: app.referrer?.referrerName || app.referrer?.code || 'Direct Recruitment Portal',
+            parentOperator: app.referrer?.code || '',
+            parentOwner: app.referrer?.code || '',
+            meethiChatId: app.applicationId,
+            mithiChatId: app.applicationId,
+            username: app.roleData?.username || `@${String(app.applicant?.name || 'user').toLowerCase().replace(/\s+/g, '')}`,
+            ...app.roleData,
+            documents: app.documents || [],
+            adharFront: app.roleData?.adharFront || app.roleData?.aadhaarFront || app.documents?.find((d: any) => d.documentType === 'aadhaar_front' || d.name?.includes('aadhaar_front'))?.url || '',
+            adharBack: app.roleData?.adharBack || app.roleData?.aadhaarBack || app.documents?.find((d: any) => d.documentType === 'aadhaar_back' || d.name?.includes('aadhaar_back'))?.url || '',
+            pan: app.roleData?.pan || app.roleData?.panCard || app.documents?.find((d: any) => d.documentType === 'pan' || d.name?.includes('pan'))?.url || '',
+            resumeUrl: app.roleData?.resumeUrl || app.roleData?.resume || app.documents?.find((d: any) => d.documentType === 'resume' || d.name?.includes('resume'))?.url || '',
+          },
+          status: app.status === 'approved' ? RequestStatus.APPROVED : RequestStatus.PENDING,
+          countryManagerId: app.roleData?.countryManagerId,
+          stateManagerId: app.roleData?.stateManagerId,
+          hierarchyPath: app.roleData?.hierarchyPath,
+          createdBy: app.referrer?.referrerId ? app.referrer.referrerId.toString() : 'recruitment_sync',
+          createdByRole: app.referrer?.referrerRole || 'public',
+        });
+      }
+
+      const panelSyncUsers: Array<{ userId: any; email: string }> = [];
+      for (const u of panelUsers as any[]) {
+        const email = String(u.email || '').trim().toLowerCase();
+        if (!email || knownEmails.has(email)) continue;
+        knownEmails.add(email);
+
+        const userRoleKey = (u.role as string) || '';
+        const reqType = ROLE_TO_REQ_TYPE_MAP[userRoleKey] || `${userRoleKey} Request`;
+        docsToInsert.push({
+          requestType: reqType,
+          role: u.role,
+          workflowSteps: ['Stage 1: Review', 'Stage 2: Approval'],
+          currentStepIndex: 1,
+          status: RequestStatus.APPROVED,
+          approvedDate: u.createdAt || new Date(),
+          generatedUserId: u.userId,
+          userId: u.userId,
+          roleCode: u.specialCode || u.employeeCode || '',
+          referralCode: u.referralCode || '',
+          referralUserId: u.referrerId || (u.referredBy ? u.referredBy.toString() : ''),
+          referralOwner: 'System/Owner',
+          referralRole: u.referrerRole || u.parentRole || 'owner',
+          countryManagerId: u.countryManagerId,
+          stateManagerId: u.stateManagerId,
+          hierarchyPath: u.hierarchyPath,
+          createdBy: u.createdBy || u.referrerId || (u.referredBy ? u.referredBy.toString() : 'system_sync'),
+          createdByRole: u.parentRole || u.createdByRole || 'owner',
+          data: {
+            name: u.name || 'User',
+            email,
+            phoneNumber: u.phoneNumber || '',
+            mobile: u.phoneNumber || '',
+            gender: u.gender || 'other',
+            country: typeof u.country === 'object' ? u.country?.name || 'India' : String(u.country || 'India'),
+            invitedBy: u.referrerRole || 'Owner',
+            username: `@${String(u.name || 'user').toLowerCase().replace(/\s+/g, '')}`,
+            specialCode: u.specialCode,
+            countryManagerId: u.countryManagerId,
+            stateManagerId: u.stateManagerId,
+            hierarchyPath: u.hierarchyPath,
+          },
+          approvedBy: [{ role: 'owner', date: u.createdAt || new Date(), comments: 'Approved Account' }],
+          timeline: [{ action: 'Approved', actor: 'Owner', actorRole: 'owner', date: u.createdAt || new Date(), remarks: 'Account approved' }],
+        });
+        panelSyncUsers.push({ userId: u._id, email });
+      }
+
+      if (docsToInsert.length > 0) {
+        const inserted = await RequestModel.insertMany(docsToInsert, { ordered: false }).catch(() => []);
+        if (Array.isArray(inserted) && inserted.length > 0 && panelSyncUsers.length > 0) {
+          const emailToReqId = new Map<string, any>();
+          for (const doc of inserted as any[]) {
+            const em = String(doc?.data?.email || '').trim().toLowerCase();
+            if (em) emailToReqId.set(em, doc._id);
+          }
+          const bulkOps = panelSyncUsers
+            .map((pu) => {
+              const reqId = emailToReqId.get(pu.email);
+              return reqId ? { updateOne: { filter: { _id: pu.userId }, update: { $set: { emsRequestId: reqId } } } } : null;
+            })
+            .filter(Boolean);
+          if (bulkOps.length > 0) {
+            await User.bulkWrite(bulkOps as any[], { ordered: false }).catch(() => {});
+          }
+        }
+      }
+      lastRequestSyncAt = Date.now();
+    } catch (syncErr) {
+      console.error('Request auto-sync error:', syncErr);
+    } finally {
+      inFlightRequestSync = null;
+    }
+  })();
+
+  await inFlightRequestSync;
+}
+
 export const listRequests = async (req: AuthRequest, res: Response) => {
   try {
     const { status, requestType, role, search, page = 1, limit = 20, startDate, endDate } = req.query;
 
-    // Auto-sync any RecruitmentApplication entries into RequestModel so submissions are immediately visible
-    try {
-      const pendingApps = await RecruitmentApplication.find({});
-      for (const app of pendingApps) {
-        const email = app.applicant?.email || (app.roleData as any)?.email || (app.roleData as any)?.officialEmail;
-        const appId = app.applicationId;
-        
-        const orConditions: any[] = [];
-        if (email) orConditions.push({ 'data.email': email.toLowerCase() });
-        if (appId) {
-          orConditions.push({ 'data.meethiChatId': appId });
-          orConditions.push({ 'data.mithiChatId': appId });
-        }
-
-        if (orConditions.length === 0) continue;
-
-        const exists = await RequestModel.findOne({ $or: orConditions });
-
-        if (!exists) {
-          const roleToReqType: Record<string, string> = {
-            admin: 'Admin Request',
-            'country-manager': 'Country Manager Request',
-            countryManager: 'Country Manager Request',
-            'state-manager': 'State Manager Request',
-            stateManager: 'State Manager Request',
-            'bd-leader': 'BD Leader Request',
-            bdLeader: 'BD Leader Request',
-            bd: 'BD Request',
-            operator: 'Operator Request',
-            'super-admin': 'Super Admin Request',
-            superAdmin: 'Super Admin Request',
-            agency: 'Agency Request',
-            'customer-service': 'Customer Support Request',
-            customerSupport: 'Customer Support Request',
-            host: 'Host Request',
-            seller: 'Seller Request',
-            coinSeller: 'Seller Request'
-          };
-          const reqType = roleToReqType[app.role] || `${app.role} Request`;
-          await RequestModel.create({
-            requestType: reqType,
-            role: app.role,
-            workflowSteps: app.role === 'agency' ? ['Admin Review', 'Super Admin Review', 'Operator / Owner Approval'] : [],
-            referralCode: app.referrer?.code || '',
-            referralUserId: app.referrer?.referrerId ? app.referrer.referrerId.toString() : '',
-            referralOwner: app.referrer?.referrerName || '',
-            referralRole: app.referrer?.referrerRole || '',
-            data: {
-              name: app.applicant?.name || (app.roleData as any)?.name || (app.roleData as any)?.fullName || 'Applicant',
-              email: email || '',
-              phoneNumber: app.applicant?.phone || (app.roleData as any)?.phone || (app.roleData as any)?.mobileNo || '',
-              mobile: app.applicant?.phone || (app.roleData as any)?.phone || (app.roleData as any)?.mobileNo || '',
-              gender: app.applicant?.gender || (app.roleData as any)?.gender || 'other',
-              country: app.applicant?.country || (app.roleData as any)?.country || 'India',
-              city: app.applicant?.city || (app.roleData as any)?.city || '',
-              address: app.applicant?.address || (app.roleData as any)?.address || '',
-              experience: app.applicant?.experienceYears || (app.roleData as any)?.experienceYears || '',
-              referralCode: app.referrer?.code || (app.roleData as any)?.referralCode || '',
-              invitedBy: app.referrer?.referrerName || app.referrer?.code || 'Direct Recruitment Portal',
-              parentOperator: app.referrer?.code || '',
-              parentOwner: app.referrer?.code || '',
-              meethiChatId: app.applicationId,
-              mithiChatId: app.applicationId,
-              username: (app.roleData as any)?.username || `@${(app.applicant?.name || 'user').toLowerCase().replace(/\s+/g, '')}`,
-              ...app.roleData,
-              documents: app.documents || [],
-              adharFront: (app.roleData as any)?.adharFront || (app.roleData as any)?.aadhaarFront || app.documents?.find((d: any) => d.documentType === 'aadhaar_front' || d.name?.includes('aadhaar_front'))?.url || '',
-              adharBack: (app.roleData as any)?.adharBack || (app.roleData as any)?.aadhaarBack || app.documents?.find((d: any) => d.documentType === 'aadhaar_back' || d.name?.includes('aadhaar_back'))?.url || '',
-              pan: (app.roleData as any)?.pan || (app.roleData as any)?.panCard || app.documents?.find((d: any) => d.documentType === 'pan' || d.name?.includes('pan'))?.url || '',
-              resumeUrl: (app.roleData as any)?.resumeUrl || (app.roleData as any)?.resume || app.documents?.find((d: any) => d.documentType === 'resume' || d.name?.includes('resume'))?.url || '',
-            },
-            status: app.status === 'approved' ? RequestStatus.APPROVED : RequestStatus.PENDING,
-            countryManagerId: (app.roleData as any)?.countryManagerId,
-            stateManagerId: (app.roleData as any)?.stateManagerId,
-            hierarchyPath: (app.roleData as any)?.hierarchyPath,
-            createdBy: app.referrer?.referrerId ? app.referrer.referrerId.toString() : 'recruitment_sync',
-            createdByRole: app.referrer?.referrerRole || 'public'
-          });
-        }
-      }
-    } catch (syncErr) {
-      console.error('RecruitmentApplication sync error:', syncErr);
-    }
-    // Auto-sync any panel User entries into RequestModel so all users appear in Requests pages
-    try {
-      const panelUsers = await User.find({ role: { $in: ['superAdmin', 'admin', 'agency', 'operator', 'coinSeller', 'customerSupport', 'countryManager', 'stateManager'] }, isDeleted: false });
-      for (const u of panelUsers) {
-        if (!u.email) continue;
-        const exists = await RequestModel.findOne({
-          $or: [
-            { 'data.email': u.email.toLowerCase() },
-            { 'data.officialEmail': u.email.toLowerCase() },
-            { 'data.emailId': u.email.toLowerCase() }
-          ]
-        });
-        if (!exists) {
-          const roleToReqType: Record<string, string> = {
-            admin: 'Admin Request',
-            'country-manager': 'Country Manager Request',
-            countryManager: 'Country Manager Request',
-            'state-manager': 'State Manager Request',
-            stateManager: 'State Manager Request',
-            'bd-leader': 'BD Leader Request',
-            bdLeader: 'BD Leader Request',
-            bd: 'BD Request',
-            operator: 'Operator Request',
-            superAdmin: 'Super Admin Request',
-            'super-admin': 'Super Admin Request',
-            agency: 'Agency Request',
-            customerSupport: 'Customer Support Request',
-            'customer-service': 'Customer Support Request',
-            coinSeller: 'Seller Request',
-            seller: 'Seller Request'
-          };
-          const userRoleKey = (u.role as string) || '';
-          const reqType = roleToReqType[userRoleKey] || `${userRoleKey} Request`;
-          const newReq = await RequestModel.create({
-            requestType: reqType,
-            role: u.role,
-            workflowSteps: ['Stage 1: Review', 'Stage 2: Approval'],
-            currentStepIndex: 1,
-            status: RequestStatus.APPROVED,
-            approvedDate: u.createdAt || new Date(),
-            generatedUserId: u.userId,
-            userId: u.userId,
-            roleCode: u.specialCode || u.employeeCode || '',
-            referralCode: u.referralCode || '',
-            referralUserId: u.referrerId || (u.referredBy ? u.referredBy.toString() : ''),
-            referralOwner: 'System/Owner',
-            referralRole: u.referrerRole || u.parentRole || 'owner',
-            countryManagerId: u.countryManagerId,
-            stateManagerId: u.stateManagerId,
-            hierarchyPath: u.hierarchyPath,
-            createdBy: (u as any).createdBy || u.referrerId || (u.referredBy ? u.referredBy.toString() : 'system_sync'),
-            createdByRole: u.parentRole || (u as any).createdByRole || 'owner',
-            data: {
-              name: u.name || 'User',
-              email: u.email,
-              phoneNumber: u.phoneNumber || '',
-              mobile: u.phoneNumber || '',
-              gender: u.gender || 'other',
-              country: typeof u.country === 'object' ? u.country?.name || 'India' : String(u.country || 'India'),
-              invitedBy: u.referrerRole || 'Owner',
-              username: `@${(u.name || 'user').toLowerCase().replace(/\s+/g, '')}`,
-              specialCode: u.specialCode,
-              countryManagerId: u.countryManagerId,
-              stateManagerId: u.stateManagerId,
-              hierarchyPath: u.hierarchyPath,
-            },
-            approvedBy: [{ role: 'owner', date: u.createdAt || new Date(), comments: 'Approved Account' }],
-            timeline: [{ action: 'Approved', actor: 'Owner', actorRole: 'owner', date: u.createdAt || new Date(), remarks: 'Account approved' }]
-          });
-          await User.updateOne({ _id: u._id }, { $set: { emsRequestId: newReq._id } });
-        }
-      }
-    } catch (userSyncErr) {
-      console.error('User Request auto-sync error:', userSyncErr);
-    }
+    await syncPendingRequestsAndPanelUsers();
 
     const andConditions: any[] = [{ role: { $ne: 'owner' } }];
 
@@ -889,7 +922,15 @@ export const listRequests = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    if (role) andConditions.push({ role });
+    if (role) {
+      const escapedRole = String(role).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      andConditions.push({
+        $or: [
+          { role: { $regex: new RegExp(`^${escapedRole}$`, 'i') } },
+          { requestType: { $regex: new RegExp(`^${escapedRole}\\s*request$`, 'i') } },
+        ],
+      });
+    }
 
     // Date range filter
     if (startDate || endDate) {
@@ -974,7 +1015,7 @@ export const listRequests = async (req: AuthRequest, res: Response) => {
 
     const relatedUsers = lookupOrs.length > 0
       ? await User.find({ $or: lookupOrs })
-          .select('_id userId name email phoneNumber gender referralCode specialCode employeeCode meethiId')
+          .select('_id userId name email phoneNumber gender audio referralCode specialCode employeeCode meethiId')
           .lean()
       : [];
 
@@ -1070,13 +1111,20 @@ export const listRequests = async (req: AuthRequest, res: Response) => {
         if (!docObj.data.voiceAudioUrl && !docObj.data.audio && !docObj.data.voice) {
           let foundVoice = firstPlayableVoiceUrl(docObj.data.introAudio, docObj.data.voiceUrl, docObj.data.audioURL);
 
+          if (!foundVoice && matchedApplicant?.audio) {
+            foundVoice = matchedApplicant.audio;
+          }
+
           if (!foundVoice && (docObj.data.email || docObj.data.meethiChatId || docObj.data.mithiChatId)) {
-            const app = await RecruitmentApplication.findOne({
-              $or: [
-                { 'applicant.email': docObj.data.email?.toLowerCase() },
-                { applicationId: docObj.data.meethiChatId || docObj.data.mithiChatId }
-              ]
-            }).lean();
+            const safeEmail = typeof docObj.data.email === 'string' ? docObj.data.email.toLowerCase().trim() : '';
+            const recOr: any[] = [];
+            if (safeEmail) recOr.push({ 'applicant.email': safeEmail });
+            if (docObj.data.meethiChatId || docObj.data.mithiChatId) {
+              recOr.push({ applicationId: docObj.data.meethiChatId || docObj.data.mithiChatId });
+            }
+            const app = recOr.length > 0
+              ? await RecruitmentApplication.findOne({ $or: recOr }).select('roleData documents').lean()
+              : null;
             if (app) {
               const voiceDoc = (app.documents || []).find((d: any) =>
                 d.documentType === 'Voice' || d.documentType === 'Audio' ||
@@ -1088,16 +1136,6 @@ export const listRequests = async (req: AuthRequest, res: Response) => {
                 voiceDoc?.url
               );
             }
-          }
-
-          if (!foundVoice && (docObj.data.email || docObj.data.phoneNumber || docObj.data.mobile)) {
-            const user = await User.findOne({
-              $or: [
-                { email: docObj.data.email },
-                { phoneNumber: docObj.data.phoneNumber || docObj.data.mobile }
-              ]
-            }).select('audio').lean();
-            if (user?.audio) foundVoice = user.audio;
           }
 
           if (isPlayableVoiceUrl(foundVoice)) {
