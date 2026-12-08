@@ -5,6 +5,16 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
+const { getAllowedHireRoles, normalizeHireRoleKey } = (() => {
+  const filename = path.resolve(__dirname, '../utils/roleHiringRules.ts');
+  const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+  }).outputText;
+  const mod = { exports: {} };
+  vm.runInNewContext(compiled, { module: mod, exports: mod.exports, console });
+  return mod.exports;
+})();
+
 function setup(account, verify = async (p, h) => p === 'actual-password' && h === 'stored-hash') {
   const writes = [], logs = [], queries = [];
   class AppError extends Error { constructor(message, statusCode) { super(message); this.statusCode = statusCode; } }
@@ -14,6 +24,7 @@ function setup(account, verify = async (p, h) => p === 'actual-password' && h ==
       async findByIdAndUpdate(id, update) { writes.push(update); },
       create() { throw Error('Login must not create accounts'); },
     } },
+    '../utils/roleHiringRules': { getAllowedHireRoles, normalizeHireRoleKey },
     '../utils/passwordHelper': { verifySecureHash: verify, generateSecureHash() { throw Error('Login must not reset passwords'); } },
     '../utils/generator': { generateToken: (id, type) => `${type}-${id}` },
     '../utils/reponse': { default: (res, status, success, message, data) => Object.assign(res, { status, success, message, data }), __esModule: true },
