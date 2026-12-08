@@ -238,7 +238,7 @@ export const getUnifiedRoleList = async (req: AuthRequest, res: Response) => {
       User.countDocuments(filter),
       User.find(filter)
         .select(
-          'userId name userName email phoneNumber image gender role isBlocked isActive isOnline lastOnline specialCode referralCode coins diamonds beans sellerCoins level country state district isHost isAgency isAgencyOwner isBd isBD isBdLeader agencyId parentId createdAt'
+          'userId name userName email phoneNumber image gender role isBlocked isActive isOnline lastOnline specialCode referralCode coins diamonds beans sellerCoins level country state district isHost isAgency isAgencyOwner isBd isBD isBdLeader agencyId parentId documents createdAt'
         )
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
@@ -372,13 +372,13 @@ export const getMemberDownlineAndPerformance = async (req: AuthRequest, res: Res
     if (mongoose.Types.ObjectId.isValid(id)) {
       member = await User.findById(id)
         .select(
-          'userId name userName email phoneNumber image gender role isBlocked isActive isOnline lastOnline specialCode referralCode coins diamonds beans level country state district isHost isAgency isAgencyOwner isBd isBD isBdLeader agencyId createdAt'
+          'userId name userName email phoneNumber image gender role isBlocked isActive isOnline lastOnline specialCode referralCode coins diamonds beans level country state district isHost isAgency isAgencyOwner isBd isBD isBdLeader agencyId documents createdAt'
         )
         .lean();
     } else if (!Number.isNaN(Number(id))) {
       member = await User.findOne({ userId: Number(id) })
         .select(
-          'userId name userName email phoneNumber image gender role isBlocked isActive isOnline lastOnline specialCode referralCode coins diamonds beans level country state district isHost isAgency isAgencyOwner isBd isBD isBdLeader agencyId createdAt'
+          'userId name userName email phoneNumber image gender role isBlocked isActive isOnline lastOnline specialCode referralCode coins diamonds beans level country state district isHost isAgency isAgencyOwner isBd isBD isBdLeader agencyId documents createdAt'
         )
         .lean();
     }
@@ -478,6 +478,66 @@ export const getMemberDownlineAndPerformance = async (req: AuthRequest, res: Res
       .select('_id name code commissionRate balance status')
       .lean();
 
+    const { Request: RequestModel } = await import('../models/request.model');
+    const { RecruitmentApplication } = await import('../models/recruitmentApplication.model');
+    const docQueryOr: any[] = [];
+    if (member.userId) {
+      docQueryOr.push({ userId: member.userId }, { generatedUserId: member.userId }, { 'data.userId': member.userId });
+    }
+    if (member.email) {
+      const em = String(member.email).toLowerCase().trim();
+      docQueryOr.push({ 'data.email': em }, { 'data.officialEmail': em });
+    }
+    const [matchedReqDocs, matchedRecDocs] = await Promise.all([
+      docQueryOr.length ? RequestModel.find({ $or: docQueryOr }).select('documents data').sort({ createdAt: -1 }).limit(3).lean() : [],
+      member.email || member.userId
+        ? RecruitmentApplication.find({
+            $or: [
+              ...(member.email ? [{ 'applicant.email': String(member.email).toLowerCase().trim() }] : []),
+              ...(member.userId ? [{ 'applicant.yaroId': String(member.userId) }] : []),
+            ],
+          })
+            .select('documents roleData')
+            .sort({ createdAt: -1 })
+            .limit(3)
+            .lean()
+        : [],
+    ]);
+    const memberDocuments: Array<{ label: string; url: string; documentType: string }> = [];
+    const seenMemberUrls = new Set<string>();
+    const addMemberDoc = (entry: any, labelHint?: string) => {
+      if (!entry) return;
+      const url = typeof entry === 'string'
+        ? entry.trim()
+        : String(entry.url || entry.fileUrl || entry.path || entry.documentUrl || entry.src || '').trim();
+      if (!url || !(/^(https?:\/\/|data:|\/|uploads\/)/i.test(url)) || seenMemberUrls.has(url)) return;
+      seenMemberUrls.add(url);
+      const docType = typeof entry === 'string' ? (labelHint || 'Document') : String(entry.documentType || entry.name || labelHint || 'Document');
+      memberDocuments.push({
+        label: typeof entry === 'string' ? (labelHint || 'Document') : String(entry.name || entry.documentType || labelHint || 'Document'),
+        url,
+        documentType: docType,
+      });
+    };
+    if (Array.isArray(member.documents)) member.documents.forEach((d: any, idx: number) => addMemberDoc(d, `Document ${idx + 1}`));
+    for (const r of [...(matchedReqDocs as any[]), ...(matchedRecDocs as any[])]) {
+      if (Array.isArray(r?.documents)) r.documents.forEach((d: any) => addMemberDoc(d));
+      const payload = r?.data || r?.roleData || {};
+      if (Array.isArray(payload?.documents)) payload.documents.forEach((d: any) => addMemberDoc(d));
+      const namedMap: Record<string, string> = {
+        adharFrontUrl: 'Aadhaar Front', adharFront: 'Aadhaar Front', aadhaarFront: 'Aadhaar Front', aadhaarFrontUrl: 'Aadhaar Front',
+        adharBackUrl: 'Aadhaar Back', adharBack: 'Aadhaar Back', aadhaarBack: 'Aadhaar Back', aadhaarBackUrl: 'Aadhaar Back',
+        panCardUrl: 'PAN Card', panCard: 'PAN Card', panCopyUrl: 'PAN Card', pan: 'PAN Card',
+        selfieWithIdCardUrl: 'Selfie with ID Card', selfieWithIdCard: 'Selfie with ID Card', selfieWithId: 'Selfie with ID Card', selfieUrl: 'Selfie',
+        govtIdUrl: 'Govt ID', idProof: 'ID Proof', addressProofUrl: 'Address Proof', managerPhotoUrl: 'Manager Photo',
+        passportDocUrl: 'Passport / National ID', signedNdaUrl: 'Signed NDA', securityConsentUrl: 'Security Consent',
+        resumePdfUrl: 'Resume PDF', resumeUrl: 'Resume', experienceProofUrl: 'Experience Proof',
+      };
+      for (const [fieldKey, label] of Object.entries(namedMap)) {
+        if (typeof payload?.[fieldKey] === 'string') addMemberDoc(payload[fieldKey], label);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       data: {
@@ -492,6 +552,7 @@ export const getMemberDownlineAndPerformance = async (req: AuthRequest, res: Res
               ? member.country.name || ''
               : String(member.country || ''),
           agencyInfo: ownedAgency || null,
+          memberDocuments,
         },
         roleCounts,
         performance: {

@@ -14,7 +14,7 @@ import sendResponse from '../utils/reponse';
 import { getIOOptional } from '../sockets';
 import { explicitRoomPowers } from '../utils/roomOfficialPowers';
 
-const ALLOWED_ADMIN_ROLES = ['owner', 'operator', 'countrymanager', 'statemanager', 'superadmin', 'admin'];
+const ALLOWED_ADMIN_ROLES = ['owner', 'operator'];
 
 function isAuthorizedAdmin(role?: string): boolean {
   if (!role) return false;

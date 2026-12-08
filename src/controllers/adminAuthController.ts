@@ -1,4 +1,5 @@
 import { deriveHiringScope, validateManagerDocuments } from '../utils/hiringScope';
+import { getAllowedHireRoles, normalizeHireRoleKey } from '../utils/roleHiringRules';
 import { Request, Response, NextFunction } from 'express';
 import { User } from '../models/user.model';
 import { Room } from '../models/room.model';
@@ -551,25 +552,21 @@ const generateEmployeeCode = (prefix: string, userId: number): string => {
 // superAdmin     -> admin, agency, coinSeller, host, user
 // admin          -> agency, coinSeller, host, user
 // agency         -> host, user
-const canCreate: Record<string, string[]> = {
-    countryManager: ['stateManager', 'superAdmin', 'admin', 'bdLeader', 'bd', 'agency', 'host', 'customerSupport'],
-    'country-manager': ['stateManager', 'superAdmin', 'admin', 'bdLeader', 'bd', 'agency', 'host', 'customerSupport'],
-    countrymanager: ['stateManager', 'superAdmin', 'admin', 'bdLeader', 'bd', 'agency', 'host', 'customerSupport'],
-    stateManager: ['superAdmin', 'admin', 'bdLeader', 'bd', 'agency', 'host', 'customerSupport'],
-    'state-manager': ['superAdmin', 'admin', 'bdLeader', 'bd', 'agency', 'host', 'customerSupport'],
-    statemanager: ['superAdmin', 'admin', 'bdLeader', 'bd', 'agency', 'host', 'customerSupport'],
-    owner:      ['countryManager', 'stateManager', 'bdLeader', 'bd', 'operator', 'superAdmin', 'admin', 'agency', 'coinSeller', 'customerSupport', 'host', 'user'],
-    operator:   ['countryManager', 'stateManager', 'bdLeader', 'bd', 'superAdmin', 'admin', 'agency', 'coinSeller', 'customerSupport', 'host', 'user'],
-    superAdmin: ['bdLeader', 'bd', 'admin', 'agency', 'coinSeller', 'customerSupport', 'host'],
-    'super-admin': ['bdLeader', 'bd', 'admin', 'agency', 'coinSeller', 'customerSupport', 'host'],
-    superadmin: ['bdLeader', 'bd', 'admin', 'agency', 'coinSeller', 'customerSupport', 'host'],
-    bdLeader: ['bd', 'agency', 'host', 'customerSupport'],
-    'bd-leader': ['bd', 'agency', 'host', 'customerSupport'],
-    bdleader: ['bd', 'agency', 'host', 'customerSupport'],
-    bd: ['agency', 'host', 'customerSupport'],
-    admin:      ['admin', 'bdLeader', 'bd', 'agency', 'coinSeller', 'customerSupport', 'host'],
-    agency:     ['host'],
+const buildCanCreateMap = () => {
+    const roles = ['owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin', 'bdLeader', 'bd', 'agency', 'coinSeller', 'customerSupport', 'host'];
+    const map: Record<string, string[]> = {};
+    for (const r of roles) {
+        const list = getAllowedHireRoles(r);
+        map[r] = list;
+        map[r.toLowerCase()] = list;
+    }
+    map['country-manager'] = map.countryManager;
+    map['state-manager'] = map.stateManager;
+    map['super-admin'] = map.superAdmin;
+    map['bd-leader'] = map.bdLeader;
+    return map;
 };
+const canCreate: Record<string, string[]> = buildCanCreateMap();
 
 const roleCodePrefix: Record<string, string> = {
     countryManager: 'CM',
@@ -603,15 +600,11 @@ export const createEmployee = async (req: AuthRequest, res: Response) => {
         const normalizedEmail = String(email || '').trim().toLowerCase();
         const normalizedPhone = phoneNumber ? String(phoneNumber).trim() : '';
 
-        if (!creatorRole || !canCreate[creatorRole]) {
-            return sendResponse(res, 403, false, 'Access Denied: You do not have permission to create accounts.');
-        }
-
-        const allowedRoles = canCreate[creatorRole];
-        const roleToCreate = targetRole || 'user';
+        const allowedRoles = getAllowedHireRoles(creatorRole);
+        const roleToCreate = normalizeHireRoleKey(targetRole || 'user');
         const accountRoleScope = getAccountRoleScope(roleToCreate);
-        if (!allowedRoles.includes(roleToCreate)) {
-            return sendResponse(res, 403, false, `Access Denied: A "${creatorRole}" cannot create a "${roleToCreate}".`);
+        if (!creatorRole || !allowedRoles.includes(roleToCreate)) {
+            return sendResponse(res, 403, false, `Access Denied: A "${creatorRole || 'user'}" cannot create a "${roleToCreate}" (same or higher post is prohibited).`);
         }
 
         if (!name || !normalizedEmail || !password) {

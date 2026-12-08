@@ -63,8 +63,8 @@ router.use('/asset-quota', assetQuotaRoutes);
 
 // Device Limits & User Device Identifier Lookup Routes
 router.get('/users/device-info/:identifier', verifyToken, getUserDeviceDetails);
-router.get('/device-limits', verifyToken, getDeviceLimits);
-router.post('/device-limits', verifyToken, updateDeviceLimit);
+router.get('/device-limits', verifyToken, requireRoles('owner', 'operator'), getDeviceLimits);
+router.post('/device-limits', verifyToken, requireRoles('owner', 'operator'), updateDeviceLimit);
 router.get('/referrals/admin-stats', verifyToken, getAdminReferrals);
 router.get('/referrals/user/:referrerId', verifyToken, getReferrerReferees);
 
@@ -151,21 +151,21 @@ router.get('/settings', verifyToken, getSettings);
 router.patch('/settings', verifyToken, updateSettings);
 
 import { grantGlobalRoomManager, listGlobalRoomManagers, revokeGlobalRoomManager } from '../controllers/roomManagerController';
-router.get('/room-managers', verifyToken, requireRoles('owner', 'superAdmin'), listGlobalRoomManagers);
-router.post('/room-managers', verifyToken, requireRoles('owner', 'superAdmin'), grantGlobalRoomManager);
-router.delete('/room-managers/:userId', verifyToken, requireRoles('owner', 'superAdmin'), revokeGlobalRoomManager);
+router.get('/room-managers', verifyToken, requireRoles('owner'), listGlobalRoomManagers);
+router.post('/room-managers', verifyToken, requireRoles('owner'), grantGlobalRoomManager);
+router.delete('/room-managers/:userId', verifyToken, requireRoles('owner'), revokeGlobalRoomManager);
 
-// ============ Official ID Powers & In-App Moderation ============
+// ============ Official ID Powers & In-App Moderation (Owner Only) ============
 import {
   listOfficialPowerUsers,
   searchUserForPowers,
   setOfficialPowers,
   revokeAllOfficialPowers,
 } from '../controllers/officialPowersController';
-router.get('/official-powers', verifyToken, requireRoles('owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin'), listOfficialPowerUsers);
-router.get('/official-powers/search', verifyToken, requireRoles('owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin'), searchUserForPowers);
-router.post('/official-powers', verifyToken, requireRoles('owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin'), setOfficialPowers);
-router.delete('/official-powers/:userId', verifyToken, requireRoles('owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin'), revokeAllOfficialPowers);
+router.get('/official-powers', verifyToken, requireRoles('owner'), listOfficialPowerUsers);
+router.get('/official-powers/search', verifyToken, requireRoles('owner'), searchUserForPowers);
+router.post('/official-powers', verifyToken, requireRoles('owner'), setOfficialPowers);
+router.delete('/official-powers/:userId', verifyToken, requireRoles('owner'), revokeAllOfficialPowers);
 
 // ============ Withdrawal Management Routes ============
 import { getPendingWithdrawals, processWithdrawal } from '../controllers/withdrawalController';
@@ -273,15 +273,15 @@ router.delete('/banners/:id', verifyToken, deleteBanner);
 router.patch('/banners/:id', verifyToken, updateBannerPriority);
 router.patch('/banners/:id/toggle', verifyToken, toggleBannerActive);
 
-// ============ Complete ID Ban / Unban + Device Ban / Unban ============
-router.post('/bans/user', verifyToken, banUser);
-router.post('/bans/user/unban', verifyToken, unbanUser);
-router.post('/bans/device', verifyToken, banDevice);
-router.post('/bans/device/unban', verifyToken, unbanDevice);
-router.get('/bans/users', verifyToken, getBannedUsers);
-router.get('/bans/history', verifyToken, getBanHistory);
-router.get('/bans/devices', verifyToken, listDevices);
-router.get('/bans/dashboard', verifyToken, getBanDashboard);
+// ============ Complete ID Ban / Unban + Device Ban / Unban (Owner & Operator Only) ============
+router.post('/bans/user', verifyToken, requireRoles('owner', 'operator'), banUser);
+router.post('/bans/user/unban', verifyToken, requireRoles('owner', 'operator'), unbanUser);
+router.post('/bans/device', verifyToken, requireRoles('owner', 'operator'), banDevice);
+router.post('/bans/device/unban', verifyToken, requireRoles('owner', 'operator'), unbanDevice);
+router.get('/bans/users', verifyToken, requireRoles('owner', 'operator'), getBannedUsers);
+router.get('/bans/history', verifyToken, requireRoles('owner', 'operator'), getBanHistory);
+router.get('/bans/devices', verifyToken, requireRoles('owner', 'operator'), listDevices);
+router.get('/bans/dashboard', verifyToken, requireRoles('owner', 'operator'), getBanDashboard);
 
 // ============ Dedicated Room PK Management ============
 router.get('/room-pk/dashboard', verifyToken, getAdminRoomPKDashboard);

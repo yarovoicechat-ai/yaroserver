@@ -78,9 +78,9 @@ export const sanitizeRequestForViewer = (request: any, viewerRole?: string): any
   if (!shouldRedactRequestSecrets(viewerRole, targetRole)) return sanitized;
 
   delete sanitized.passwordBeforeApproval;
-  deleteFields(sanitized, [...DOCUMENT_FIELDS, ...PASSWORD_FIELDS]);
+  deleteFields(sanitized, [...PASSWORD_FIELDS]);
   if (sanitized.data && typeof sanitized.data === 'object') {
-    deleteFields(sanitized.data, [...DOCUMENT_FIELDS, ...PASSWORD_FIELDS]);
+    deleteFields(sanitized.data, [...PASSWORD_FIELDS]);
   }
 
   return sanitized;

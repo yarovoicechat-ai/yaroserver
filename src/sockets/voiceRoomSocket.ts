@@ -1927,9 +1927,20 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const roomId = normalizeRoomId(rawRoomId);
       const state = await getVoiceRoomState(roomId);
       const targetUserId = resolveRoomUserId(state, requestedTargetUserId);
-      const canAssignAdmins = (await isRoomOwnerSocket(socket, roomId, rawRoomId)) || (await isGlobalRoomManagerSocket(socket, [roomId, rawRoomId]));
+      const actorUserId = String((socket.user as any)?.userId || (socket.user as any)?._id || (socket.user as any)?.id || "").trim();
+      const roomTargets = [
+        roomId,
+        rawRoomId,
+        String(state?.hostUser?.userId || ""),
+        String(state?.seats?.[0]?.user?.userId || ""),
+      ].filter(Boolean);
+      const actorPowers = actorUserId ? await getUserOfficialPowers(actorUserId, roomTargets) : null;
+      const canAssignAdmins =
+        (await isRoomOwnerSocket(socket, roomId, rawRoomId)) ||
+        (await isGlobalRoomManagerSocket(socket, roomTargets)) ||
+        Boolean(actorPowers?.canAssignRoomAdmin || actorPowers?.isFullPower);
       if (!canAssignAdmins) {
-        socket.emit("voice_room:error", { message: "Only the room owner can assign room admins" });
+        socket.emit("voice_room:error", { message: "Only the room owner or authorized officials can assign room admins" });
         return;
       }
       if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {

@@ -89,6 +89,7 @@ export interface UserInterface extends Document {
     canBanUser?: boolean;
     canBanDevice?: boolean;
     canManageAdmins?: boolean;
+    canAssignRoomAdmin?: boolean;
     canGhostEntry?: boolean;
     canBypassRoomLock?: boolean;
     canKickAnyUser?: boolean;

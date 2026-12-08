@@ -52,16 +52,20 @@ export const getMyPowerManageProfile = async (req: AuthRequest, res: Response) =
     const hasAccess = hasAnyOfficialPowerAccess(user) || availableQuotas.length > 0 || isAdmin;
     const canManageAdmins = Boolean(powers.canManageAdmins || powers.isFullPower || isAdmin);
     const isFullOrOwner = Boolean(powers.isFullPower || ['owner', 'operator'].includes(String(user.role || '').toLowerCase()));
+    const { canActorHireRole } = await import('../utils/roleHiringRules');
+    const actorRoleStr = String(user.role || 'user').trim();
+    const isPanelActor = actorRoleStr.toLowerCase() !== 'user';
+    const baseAdminCreateRoles = [
+      'admin',
+      ...(isFullOrOwner ? ['superAdmin'] : []),
+      'bdLeader',
+      'bd',
+      'agency',
+      'customerSupport',
+      'coinSeller',
+    ];
     const allowedAdminCreateRoles = canManageAdmins
-      ? [
-          'admin',
-          ...(isFullOrOwner ? ['superAdmin'] : []),
-          'bdLeader',
-          'bd',
-          'agency',
-          'customerSupport',
-          'coinSeller',
-        ]
+      ? baseAdminCreateRoles.filter((candidate) => !isPanelActor || canActorHireRole(actorRoleStr, candidate))
       : [];
 
     return sendResponse(res, 200, true, 'Power manage profile fetched', {
@@ -362,6 +366,12 @@ export const createAdminViaPowerManage = async (req: AuthRequest, res: Response)
     const normalizedRole = POWER_CREATE_ROLE_MAP[cleanRoleKey];
     if (!normalizedRole) {
       return sendResponse(res, 400, false, `Invalid role "${rawRole}". Allowed: admin, bdLeader, bd, agency, customerSupport, coinSeller, superAdmin`);
+    }
+
+    const { canActorHireRole } = await import('../utils/roleHiringRules');
+    const actorRoleName = String(actor.role || 'user').trim();
+    if (actorRoleName.toLowerCase() !== 'user' && !canActorHireRole(actorRoleName, normalizedRole)) {
+      return sendResponse(res, 403, false, `Access Denied: A "${actorRoleName}" cannot create or hire a "${normalizedRole}" (same or higher post is prohibited).`);
     }
 
     const canCreateSuperAdmin = Boolean(powers.isFullPower || ['owner', 'operator'].includes(String(actor.role || '').toLowerCase()));

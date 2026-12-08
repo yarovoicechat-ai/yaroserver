@@ -18,7 +18,7 @@ test('request secret visibility follows the management hierarchy', () => {
   assert.equal(shouldRedactRequestSecrets('agency', 'Agency Request'), false);
 });
 
-test('restricted request responses omit documents and plaintext passwords', () => {
+test('restricted request responses preserve reviewer documents and omit plaintext passwords', () => {
   const response = sanitizeRequestForViewer({
     role: 'host',
     passwordBeforeApproval: 'Secret123',
@@ -34,11 +34,11 @@ test('restricted request responses omit documents and plaintext passwords', () =
   }, 'agency');
 
   assert.equal(response.passwordBeforeApproval, undefined);
-  assert.equal(response.documents, undefined);
+  assert.deepEqual(response.documents, [{ url: 'top-level-document' }]);
   assert.equal(response.data.password, undefined);
-  assert.equal(response.data.documents, undefined);
-  assert.equal(response.data.aadhaarFront, undefined);
-  assert.equal(response.data.selfieWithIdCard, undefined);
+  assert.deepEqual(response.data.documents, [{ url: 'document-url' }]);
+  assert.equal(response.data.aadhaarFront, 'aadhaar-url');
+  assert.equal(response.data.selfieWithIdCard, 'selfie-url');
   assert.equal(response.data.voiceAudioUrl, 'voice-url');
   assert.equal(response.data.email, 'host@example.com');
 });

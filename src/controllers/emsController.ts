@@ -1,4 +1,5 @@
 import { deriveHiringScope, validateManagerDocuments } from '../utils/hiringScope';
+import { canActorHireRole } from '../utils/roleHiringRules';
 import { generateApplicantPassword, generateStrongPassword } from '../utils/applicantPassword';
 import {
   isAppRole,
@@ -647,6 +648,13 @@ export const createRequest = async (req: AuthRequest, res: Response) => {
     }
 
     const hiringSponsor = creator ? await User.findById(creator.id).lean() : (referralUserId ? await User.findById(referralUserId).lean() : null);
+    if (creator?.role && !canActorHireRole(creator.role, detectedRole)) {
+      return sendResponse(res, 403, false, `Access Denied: A "${creator.role}" cannot hire or create a "${detectedRole}" (same or higher post is not allowed).`);
+    }
+    const effectiveSponsorRole = String((hiringSponsor as any)?.role || referralRole || '').trim();
+    if (effectiveSponsorRole && !canActorHireRole(effectiveSponsorRole, detectedRole)) {
+      return sendResponse(res, 403, false, `Access Denied: A "${effectiveSponsorRole}" cannot refer or hire a "${detectedRole}" (same or higher post is not allowed).`);
+    }
     try {
       data.hiringScope = deriveHiringScope(hiringSponsor, detectedRole, data);
       validateManagerDocuments(detectedRole, data.documents || []);
@@ -1028,9 +1036,28 @@ export const listRequests = async (req: AuthRequest, res: Response) => {
 
     const relatedUsers = lookupOrs.length > 0
       ? await User.find({ $or: lookupOrs })
-          .select('_id userId name email phoneNumber gender audio referralCode specialCode employeeCode meethiId')
+          .select('_id userId name email phoneNumber gender audio referralCode specialCode employeeCode meethiId documents')
           .lean()
       : [];
+
+    const recMatchApps = applicantEmails.size > 0 || applicantNumericIds.size > 0
+      ? await RecruitmentApplication.find({
+          $or: [
+            ...(applicantEmails.size > 0 ? [{ 'applicant.email': { $in: Array.from(applicantEmails) } }] : []),
+            ...(applicantNumericIds.size > 0 ? [{ 'applicant.yaroId': { $in: Array.from(applicantNumericIds).map(String) } }] : []),
+          ],
+        })
+          .select('applicant roleData documents applicationId')
+          .lean()
+      : [];
+    const recByEmail = new Map<string, any>();
+    const recByYaroId = new Map<string, any>();
+    for (const ra of recMatchApps as any[]) {
+      const em = String(ra?.applicant?.email || '').toLowerCase().trim();
+      if (em && !recByEmail.has(em)) recByEmail.set(em, ra);
+      const yid = String(ra?.applicant?.yaroId || '').trim();
+      if (yid && !recByYaroId.has(yid)) recByYaroId.set(yid, ra);
+    }
 
     const userByObjId = new Map<string, any>();
     const userByNumId = new Map<number, any>();
@@ -1117,6 +1144,53 @@ export const listRequests = async (req: AuthRequest, res: Response) => {
           docObj.data.phoneNumber = matchedApplicant.phoneNumber;
           docObj.data.mobile = matchedApplicant.phoneNumber;
         }
+      }
+
+      // Cross-enrich documents from linked RecruitmentApplication & User.documents so every uploaded document displays
+      const matchedRec =
+        (appEmail ? recByEmail.get(appEmail) : undefined) ||
+        (appUid > 0 ? recByYaroId.get(String(appUid)) : undefined);
+      const mergedDocItems: any[] = [];
+      const seenDocUrls = new Set<string>();
+      const pushDocItem = (entry: any, fallbackLabel?: string) => {
+        if (!entry) return;
+        const url = typeof entry === 'string'
+          ? entry.trim()
+          : String(entry.url || entry.fileUrl || entry.path || entry.documentUrl || entry.src || '').trim();
+        if (!url || seenDocUrls.has(url)) return;
+        seenDocUrls.add(url);
+        if (typeof entry === 'string') {
+          mergedDocItems.push({ name: fallbackLabel || 'Document', documentType: fallbackLabel || 'Document', url });
+        } else {
+          mergedDocItems.push({
+            ...entry,
+            name: entry.name || entry.documentType || fallbackLabel || 'Document',
+            documentType: entry.documentType || entry.name || fallbackLabel || 'Document',
+            url,
+          });
+        }
+      };
+      for (const list of [
+        docObj.documents,
+        docObj.data?.documents,
+        matchedRec?.documents,
+        matchedRec?.roleData?.documents,
+        matchedApplicant?.documents,
+      ]) {
+        if (Array.isArray(list)) {
+          list.forEach((d: any) => pushDocItem(d));
+        }
+      }
+      if (matchedRec?.roleData && typeof matchedRec.roleData === 'object') {
+        for (const [k, v] of Object.entries(matchedRec.roleData)) {
+          if (v && typeof v === 'string' && !docObj.data[k]) {
+            docObj.data[k] = v;
+          }
+        }
+      }
+      if (mergedDocItems.length > 0) {
+        docObj.data.documents = mergedDocItems;
+        docObj.documents = mergedDocItems;
       }
 
       if (docObj.role === 'host' || docObj.requestType === 'Host Request') {
@@ -1457,6 +1531,9 @@ const approveRequestLocked = async (req: AuthRequest, res: Response) => {
     }
 
     const normRole = normalizeRoleKey(requestObj.role || requestObj.requestType);
+    if (!canActorHireRole(actor.role, normRole)) {
+      return sendResponse(res, 403, false, `Access Denied: A "${actor.role}" cannot approve or hire a "${normRole}" (same or higher post is not allowed).`);
+    }
     if (!requestObj.workflowSteps || requestObj.workflowSteps.length === 0) {
       const config = ROLE_APPROVAL_CONFIG[normRole];
       if (config) {

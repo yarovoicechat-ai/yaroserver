@@ -1,8 +1,15 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
+import { AuthRequest } from '../middlewares/authorize.middleware';
 import { User } from '../models/user.model';
 import sendResponse from '../utils/reponse';
 import { getIOOptional, getUserRoom } from '../sockets';
 import { explicitRoomPowers, hasAnyOfficialPowerAccess, normalizeAllowedRoomIds } from '../utils/roomOfficialPowers';
+
+const escapeRegex = (val: string): string => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const isOwnerActor = (req: AuthRequest): boolean =>
+  String(req.user?.role || '').trim().toLowerCase() === 'owner';
 
 const parseAppUserId = (value: unknown): number | null => {
   const raw = String(value ?? '').trim();
@@ -16,6 +23,7 @@ export interface OfficialPowersPayload {
   canBanUser?: boolean;
   canBanDevice?: boolean;
   canManageAdmins?: boolean;
+  canAssignRoomAdmin?: boolean;
   canGhostEntry?: boolean;
   canBypassRoomLock?: boolean;
   canKickAnyUser?: boolean;
@@ -33,8 +41,11 @@ export interface OfficialPowersPayload {
 /**
  * Lists all users with official in-app powers or global room manager access.
  */
-export const listOfficialPowerUsers = async (_req: Request, res: Response) => {
+export const listOfficialPowerUsers = async (req: AuthRequest, res: Response) => {
   try {
+    if (!isOwnerActor(req)) {
+      return sendResponse(res, 403, false, 'Only Platform Owner can manage Official ID Powers');
+    }
     const users = await User.find({
       $or: [
         { isGlobalRoomManager: true },
@@ -42,6 +53,7 @@ export const listOfficialPowerUsers = async (_req: Request, res: Response) => {
         { 'officialPowers.canBanUser': true },
         { 'officialPowers.canBanDevice': true },
         { 'officialPowers.canManageAdmins': true },
+        { 'officialPowers.canAssignRoomAdmin': true },
         { 'officialPowers.canGhostEntry': true },
         { 'officialPowers.canKickAnyUser': true },
         { 'officialPowers.canMuteAnyUser': true },
@@ -52,7 +64,7 @@ export const listOfficialPowerUsers = async (_req: Request, res: Response) => {
         { 'officialPowers.canGrantAssets': true },
         { 'officialPowers.canManageVip': true },
       ],
-      isDeleted: false,
+      isDeleted: { $ne: true },
     })
       .select('userId name userName image role officialPowers isGlobalRoomManager isBlocked status createdAt updatedAt')
       .sort({ updatedAt: -1 })
@@ -81,35 +93,71 @@ export const listOfficialPowerUsers = async (_req: Request, res: Response) => {
 /**
  * Searches a user by numeric userId, phone, name or userName to inspect or grant powers.
  */
-export const searchUserForPowers = async (req: Request, res: Response) => {
+export const searchUserForPowers = async (req: AuthRequest, res: Response) => {
   try {
-    const q = String(req.query.q || '').trim();
+    if (!isOwnerActor(req)) {
+      return sendResponse(res, 403, false, 'Only Platform Owner can manage Official ID Powers');
+    }
+    const rawQuery = req.query.q ?? req.query.query ?? req.query.search ?? req.query.userId ?? req.query.identifier;
+    const q = String(rawQuery || '').trim();
     if (!q) {
       return sendResponse(res, 400, false, 'Please provide a search term (numeric ID, name, username, or phone)');
     }
 
     const numericId = parseAppUserId(q);
+    const cleanHandle = q.replace(/^@+/, '');
+    const safeRegex = new RegExp(escapeRegex(q), 'i');
+    const safeHandleRegex = new RegExp(escapeRegex(cleanHandle), 'i');
     const conditions: any[] = [];
 
     if (numericId !== null) {
       conditions.push({ userId: numericId });
     }
+    if (/^\d+$/.test(q)) {
+      conditions.push({
+        $expr: {
+          $regexMatch: {
+            input: { $toString: { $ifNull: ['$userId', ''] } },
+            regex: escapeRegex(q),
+            options: 'i',
+          },
+        },
+      });
+    }
+    if (mongoose.Types.ObjectId.isValid(q)) {
+      conditions.push({ _id: q });
+    }
     conditions.push(
-      { userName: { $regex: q, $options: 'i' } },
-      { name: { $regex: q, $options: 'i' } },
-      { phoneNumber: { $regex: q, $options: 'i' } }
+      { userName: safeHandleRegex },
+      { name: safeRegex },
+      { phoneNumber: safeRegex },
+      { email: safeRegex },
+      { meethiId: safeRegex },
+      { uniqueId: safeRegex },
+      { customDisplayId: safeRegex },
+      { displayId: safeRegex },
+      { employeeCode: safeRegex },
+      { specialCode: safeRegex }
     );
 
     const users = await User.find({
       $or: conditions,
-      isDeleted: false,
+      isDeleted: { $ne: true },
     })
-      .select('userId name userName image role officialPowers isGlobalRoomManager isBlocked status diamonds coins level')
-      .limit(10)
+      .select('userId name userName image role officialPowers isGlobalRoomManager isBlocked status diamonds coins level meethiId uniqueId customDisplayId displayId')
+      .limit(25)
       .lean();
+
+    users.sort((a: any, b: any) => {
+      const aExact = numericId !== null && Number(a.userId) === numericId ? 1 : 0;
+      const bExact = numericId !== null && Number(b.userId) === numericId ? 1 : 0;
+      return bExact - aExact;
+    });
 
     const formatted = users.map((u: any) => ({
       userId: u.userId,
+      meethiId: u.meethiId || '',
+      uniqueId: u.uniqueId || u.customDisplayId || u.displayId || '',
       name: u.name || 'User #' + u.userId,
       userName: u.userName || '',
       image: u.image || '',
@@ -132,15 +180,18 @@ export const searchUserForPowers = async (req: Request, res: Response) => {
 /**
  * Grants, updates, or adjusts checkboxes of official powers for a specific User ID.
  */
-export const setOfficialPowers = async (req: Request, res: Response) => {
+export const setOfficialPowers = async (req: AuthRequest, res: Response) => {
   try {
+    if (!isOwnerActor(req)) {
+      return sendResponse(res, 403, false, 'Only Platform Owner can manage Official ID Powers');
+    }
     const userId = parseAppUserId(req.body?.userId);
     if (userId === null) {
       return sendResponse(res, 400, false, 'Please enter a valid numeric app user ID');
     }
 
     const powers: OfficialPowersPayload = req.body?.powers || {};
-    const target = await User.findOne({ userId, isDeleted: false });
+    const target = await User.findOne({ userId, isDeleted: { $ne: true } });
     if (!target) {
       return sendResponse(res, 404, false, 'App user not found with ID ' + userId);
     }
@@ -151,6 +202,7 @@ export const setOfficialPowers = async (req: Request, res: Response) => {
       canBanUser: fullPower || Boolean(powers.canBanUser),
       canBanDevice: fullPower || Boolean(powers.canBanDevice),
       canManageAdmins: fullPower || Boolean(powers.canManageAdmins),
+      canAssignRoomAdmin: fullPower || Boolean(powers.canAssignRoomAdmin),
       canGhostEntry: fullPower || Boolean(powers.canGhostEntry),
       canBypassRoomLock: fullPower || Boolean(powers.canBypassRoomLock || powers.canGhostEntry),
       canKickAnyUser: fullPower || Boolean(powers.canKickAnyUser),
@@ -212,15 +264,18 @@ export const setOfficialPowers = async (req: Request, res: Response) => {
 /**
  * Revokes all official in-app powers from a User ID.
  */
-export const revokeAllOfficialPowers = async (req: Request, res: Response) => {
+export const revokeAllOfficialPowers = async (req: AuthRequest, res: Response) => {
   try {
+    if (!isOwnerActor(req)) {
+      return sendResponse(res, 403, false, 'Only Platform Owner can manage Official ID Powers');
+    }
     const userId = parseAppUserId(req.params.userId);
     if (userId === null) {
       return sendResponse(res, 400, false, 'Invalid app user ID');
     }
 
     const target = await User.findOneAndUpdate(
-      { userId, isDeleted: false },
+      { userId, isDeleted: { $ne: true } },
       {
         $set: {
           isGlobalRoomManager: false,
@@ -229,6 +284,7 @@ export const revokeAllOfficialPowers = async (req: Request, res: Response) => {
             canBanUser: false,
             canBanDevice: false,
             canManageAdmins: false,
+            canAssignRoomAdmin: false,
             canGhostEntry: false,
             canBypassRoomLock: false,
             canKickAnyUser: false,

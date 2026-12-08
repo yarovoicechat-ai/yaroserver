@@ -920,7 +920,48 @@ export const removeRoomAdmin = async (req: AuthRequest, res: Response) => {
     }
     const roomId = normalizeRoomId(rawRoomId);
 
+    const authId = String(req.user?.id || (req.user as any)?._id || '').trim();
+    const authNumId = String(req.user?.userId || '').trim();
+    const roomLookup: any[] = [
+      { channelName: rawRoomId },
+      { channelName: roomId },
+      { channelName: `room_${roomId}` },
+      { channelName: `room_${rawRoomId}` },
+      { roomId: rawRoomId },
+      { roomId: roomId },
+      { uniqueId: rawRoomId },
+      { uniqueId: roomId },
+    ];
+    if (mongoose.Types.ObjectId.isValid(rawRoomId)) roomLookup.push({ _id: rawRoomId });
+    if (mongoose.Types.ObjectId.isValid(roomId)) roomLookup.push({ _id: roomId });
+
+    const roomDoc: any = await Room.findOne({ $or: roomLookup }).select('ownerId channelName roomId').lean();
     const state = await getVoiceRoomState(roomId);
+    const roomOwnerIdStr = String(
+      roomDoc?.ownerId || state?.hostUser?.userId || state?.seats?.[0]?.user?.userId || ''
+    ).trim();
+    const isOwner = Boolean(
+      (authId && roomOwnerIdStr === authId) ||
+      (authNumId && roomOwnerIdStr === authNumId) ||
+      (authNumId && normalizeRoomId(roomId) === normalizeRoomId(authNumId)) ||
+      (roomDoc?.channelName && authNumId && normalizeRoomId(String(roomDoc.channelName)) === normalizeRoomId(authNumId))
+    );
+    const roomTargets = [
+      roomId,
+      rawRoomId,
+      roomOwnerIdStr,
+      String(roomDoc?._id || ''),
+      String(roomDoc?.roomId || ''),
+    ].filter(Boolean);
+    const powers = (authId || authNumId) ? await getUserOfficialPowers(authNumId || authId, roomTargets) : null;
+    const canAssignAdmins = isOwner || Boolean(powers?.isGlobalRoomManager || powers?.isFullPower || powers?.canAssignRoomAdmin);
+    if (!canAssignAdmins) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the room owner or authorized officials can remove room admins',
+      });
+    }
+
     const currentAdmins = new Set((state.admins || []).map(String));
     currentAdmins.delete(targetUserId);
     state.admins = Array.from(currentAdmins);

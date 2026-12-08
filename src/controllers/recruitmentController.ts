@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { deriveHiringScope, validateManagerDocuments } from '../utils/hiringScope';
+import { canActorHireRole } from '../utils/roleHiringRules';
 import { RecruitmentApplication, RecruitmentRole, ApplicationStatus } from '../models/recruitmentApplication.model';
 import { User } from '../models/user.model';
 import { Request as RequestModel, RequestStatus } from '../models/request.model';
@@ -117,6 +118,15 @@ export const verifyReferralCode = async (req: Request, res: Response) => {
         }
 
         if (senior) {
+            const rawTargetRole = String(req.query.targetRole || req.query.role || '').trim();
+            if (rawTargetRole && !canActorHireRole(String(senior.role || ''), rawTargetRole)) {
+                return sendResponse(
+                    res,
+                    403,
+                    false,
+                    `A ${senior.role || 'staff member'} cannot refer or hire the same or a higher post (${rawTargetRole}).`
+                );
+            }
             return sendResponse(res, 200, true, 'Referral code verified successfully', {
                 code: senior.employeeCode || senior.referralCode || senior.specialCode || cleanCode,
                 referrerId: senior._id,
@@ -279,15 +289,12 @@ export const submitApplication = async (req: Request, res: Response) => {
         }
 
         if (senior) {
-            const referrerRole = normalizeRecruitmentRole(String(senior.role || 'owner'));
-            const referrerRank = RECRUITMENT_ROLE_RANK[referrerRole];
-            const targetRank = RECRUITMENT_ROLE_RANK[role];
-            if (referrerRank !== undefined && targetRank !== undefined && targetRank <= referrerRank && (referrerRole as string) !== 'owner') {
+            if (!canActorHireRole(String(senior.role || ''), role)) {
                 return sendResponse(
                     res,
                     403,
                     false,
-                    `A ${senior.role} cannot refer the same or a higher role.`
+                    `A ${senior.role} cannot refer or hire the same or a higher role.`
                 );
             }
             referrerData = {
