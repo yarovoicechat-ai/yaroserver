@@ -7,10 +7,10 @@ import { applyInAppRoleOption } from './appRoleService';
 export const ROLE_RANK_ORDER: Record<string, number> = {
   owner: 100,
   operator: 90,
+  countryManager: 86,
+  stateManager: 83,
   superAdmin: 80,
   admin: 70,
-  countryManager: 60,
-  stateManager: 50,
   bdLeader: 40,
   bd: 30,
   teamLeader: 25,
@@ -19,6 +19,23 @@ export const ROLE_RANK_ORDER: Record<string, number> = {
   customerSupport: 16,
   host: 10,
   user: 1,
+};
+
+const ROLE_DB_QUERY_VARIANTS: Record<string, string[]> = {
+  owner: ['owner', 'Owner'],
+  operator: ['operator', 'Operator'],
+  countryManager: ['countryManager', 'country-manager', 'country_manager', 'countrymanager', 'Country Manager'],
+  stateManager: ['stateManager', 'state-manager', 'state_manager', 'statemanager', 'State Manager'],
+  superAdmin: ['superAdmin', 'super-admin', 'super_admin', 'superadmin', 'Super Admin'],
+  admin: ['admin', 'Admin'],
+  bdLeader: ['bdLeader', 'bd-leader', 'bd_leader', 'bdleader', 'BD Leader'],
+  bd: ['bd', 'BD'],
+  teamLeader: ['teamLeader', 'team-leader', 'team_leader', 'teamleader', 'Team Leader'],
+  agency: ['agency', 'Agency'],
+  coinSeller: ['coinSeller', 'coin-seller', 'coin_seller', 'coinseller', 'seller', 'Coin Seller'],
+  customerSupport: ['customerSupport', 'customer-support', 'customer_support', 'customersupport', 'customerService', 'customer-service', 'support', 'cs', 'Customer Support'],
+  host: ['host', 'Host'],
+  user: ['user', 'User'],
 };
 
 export const ROLE_LABELS_MAP: Record<string, string> = {
@@ -166,7 +183,7 @@ export async function applyNormalizedRoleFlags(userDoc: any, targetRoleInput: st
         name: userDoc.name ? `${userDoc.name} Agency` : `Agency ${userDoc.userId}`,
         code: userDoc.referralCode || userDoc.specialCode || `AGY${userDoc.userId}`,
         ownerId: userDoc._id,
-        commissionRate: 15,
+        commissionRate: 2,
         status: 'active',
       }).catch(() => null);
     }
@@ -284,10 +301,22 @@ export async function findEligibleHigherParents(targetRoleInput: string, options
 
   if (eligibleRoles.length === 0) return [];
 
+  const roleVariantList = Array.from(
+    new Set(eligibleRoles.flatMap((role) => ROLE_DB_QUERY_VARIANTS[role] || [role]))
+  );
+  const roleOrClauses: any[] = [{ role: { $in: roleVariantList } }];
+  if (eligibleRoles.includes('countryManager')) roleOrClauses.push({ isCountryManager: true });
+  if (eligibleRoles.includes('stateManager')) roleOrClauses.push({ isStateManager: true });
+  if (eligibleRoles.includes('superAdmin')) roleOrClauses.push({ isSuperAdmin: true });
+  if (eligibleRoles.includes('admin')) roleOrClauses.push({ isAdmin: true });
+  if (eligibleRoles.includes('bdLeader')) roleOrClauses.push({ isBdLeader: true });
+  if (eligibleRoles.includes('bd')) roleOrClauses.push({ isBd: true }, { isBD: true });
+  if (eligibleRoles.includes('agency')) roleOrClauses.push({ isAgency: true }, { isAgencyOwner: true });
+
   const andClauses: any[] = [
     { isDeleted: { $ne: true } },
     { isBlocked: { $ne: true } },
-    { role: { $in: eligibleRoles } },
+    { $or: roleOrClauses },
   ];
 
   if (options?.excludeUserId && mongoose.Types.ObjectId.isValid(options.excludeUserId)) {
@@ -298,6 +327,11 @@ export async function findEligibleHigherParents(targetRoleInput: string, options
   if (searchStr) {
     const escaped = searchStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const rx = new RegExp(escaped, 'i');
+    const compactSearch = searchStr.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const matchingCanonicalRoles = eligibleRoles.filter((role) => {
+      const label = (ROLE_LABELS_MAP[role] || role).toLowerCase().replace(/[^a-z0-9]/g, '');
+      return label.includes(compactSearch) || role.toLowerCase().includes(compactSearch);
+    });
     const orSearch: any[] = [
       { name: rx },
       { userName: rx },
@@ -306,7 +340,17 @@ export async function findEligibleHigherParents(targetRoleInput: string, options
       { referralCode: rx },
       { specialCode: rx },
       { employeeCode: rx },
+      { role: rx },
+      { state: rx },
+      { country: rx },
+      { 'country.name': rx },
     ];
+    if (matchingCanonicalRoles.length > 0) {
+      const searchVariants = Array.from(
+        new Set(matchingCanonicalRoles.flatMap((r) => ROLE_DB_QUERY_VARIANTS[r] || [r]))
+      );
+      orSearch.push({ role: { $in: searchVariants } });
+    }
     if (/^\d+$/.test(searchStr)) {
       orSearch.push({ userId: Number(searchStr) });
     }
@@ -314,25 +358,42 @@ export async function findEligibleHigherParents(targetRoleInput: string, options
   }
 
   const docs = await User.find({ $and: andClauses })
-    .select('_id userId name userName email phoneNumber role image referralCode specialCode employeeCode country state')
-    .limit(options?.limit || 100)
+    .select('_id userId name userName email phoneNumber role image referralCode specialCode employeeCode country state isCountryManager isStateManager isSuperAdmin isAdmin isBdLeader isBd isBD isAgency isAgencyOwner')
+    .limit(500)
     .lean();
 
-  return docs
+  const mapped = docs
     .map((u: any) => {
-      const canonical = normalizeCanonicalRole(u.role);
+      let canonical = normalizeCanonicalRole(u.role);
+      if (canonical === 'user') {
+        if (u.isCountryManager) canonical = 'countryManager';
+        else if (u.isStateManager) canonical = 'stateManager';
+        else if (u.isSuperAdmin) canonical = 'superAdmin';
+        else if (u.isAdmin) canonical = 'admin';
+        else if (u.isBdLeader) canonical = 'bdLeader';
+        else if (u.isBd || u.isBD) canonical = 'bd';
+        else if (u.isAgency || u.isAgencyOwner) canonical = 'agency';
+      }
+      const countryName =
+        typeof u.country === 'object' && u.country !== null
+          ? String(u.country.name || '').trim()
+          : String(u.country || '').trim();
       return {
         _id: String(u._id),
         userId: u.userId,
-        name: u.name || u.userName || ROLE_LABELS_MAP[canonical] || 'Account',
+        name: u.name || u.userName || u.email || ROLE_LABELS_MAP[canonical] || 'Account',
         email: u.email || '',
         phoneNumber: u.phoneNumber || '',
         role: canonical,
         roleLabel: ROLE_LABELS_MAP[canonical] || canonical,
         roleRank: getRoleRank(canonical),
         referralCode: u.referralCode || u.specialCode || u.employeeCode || '',
-        state: u.state || '',
+        country: countryName,
+        state: String(u.state || '').trim(),
       };
     })
+    .filter((entry) => entry.roleRank > targetRank)
     .sort((a, b) => b.roleRank - a.roleRank || a.name.localeCompare(b.name));
+
+  return mapped.slice(0, options?.limit || 150);
 }

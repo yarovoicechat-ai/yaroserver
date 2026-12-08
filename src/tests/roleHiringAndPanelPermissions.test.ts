@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canActorHireRole, getAllowedHireRoles } from '../utils/roleHiringRules';
 import { isRouteAllowed } from '../configs/rbacMatrix';
+import { getRoleRank } from '../utils/roleHierarchyRank';
 
 test('strict hiring hierarchy forbids same-post or higher-post hiring across all roles', () => {
   const allRoles = [
@@ -89,4 +90,11 @@ test('Official ID Powers are Owner-only and Bans are Owner/Operator-only in RBAC
   for (const role of ['countryManager', 'stateManager', 'superAdmin', 'admin', 'bdLeader', 'bd', 'agency']) {
     assert.equal(isRouteAllowed(role, '/referrals/links'), true, `${role} should access /referrals/links`);
   }
+
+  // Country Managers & State Managers rank above Super Admin & Admin and below Operator
+  assert.ok(getRoleRank('owner') > getRoleRank('operator'));
+  assert.ok(getRoleRank('operator') > getRoleRank('countryManager'));
+  assert.ok(getRoleRank('countryManager') > getRoleRank('stateManager'));
+  assert.ok(getRoleRank('stateManager') > getRoleRank('superAdmin'));
+  assert.ok(getRoleRank('superAdmin') > getRoleRank('admin'));
 });

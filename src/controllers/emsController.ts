@@ -1489,8 +1489,12 @@ export const updateRequestPassword = async (req: AuthRequest, res: Response) => 
       return sendResponse(res, 404, false, 'Request not found');
     }
 
-    requestObj.passwordBeforeApproval = password;
-    requestObj.data.password = password;
+    const cleanPwd = String(password || '').trim();
+    if (!cleanPwd) {
+      return sendResponse(res, 400, false, 'Password cannot be empty.');
+    }
+    requestObj.passwordBeforeApproval = cleanPwd;
+    requestObj.data.password = cleanPwd;
     requestObj.markModified('data');
     await requestObj.save();
 
@@ -1742,8 +1746,8 @@ export const changeRequestRole = async (req: AuthRequest, res: Response) => {
     const actor = req.user!;
     const actorRole = normalizeCanonicalRole(actor?.role);
 
-    if (!['owner', 'operator', 'superAdmin', 'admin'].includes(actorRole)) {
-      return sendResponse(res, 403, false, 'Access Denied: Insufficient permissions to change request role.');
+    if (actorRole !== 'owner' && actorRole !== 'operator') {
+      return sendResponse(res, 403, false, 'Access Denied: Only Owner and Operator can promote or downgrade roles.');
     }
     if (!targetRole) {
       return sendResponse(res, 400, false, 'targetRole is required.');
@@ -1822,8 +1826,8 @@ export const transferRequest = async (req: AuthRequest, res: Response) => {
     const actor = req.user!;
     const actorRole = normalizeCanonicalRole(actor?.role);
 
-    if (!['owner', 'operator', 'superAdmin', 'admin'].includes(actorRole)) {
-      return sendResponse(res, 403, false, 'Access Denied: Insufficient permissions to transfer request.');
+    if (actorRole !== 'owner' && actorRole !== 'operator') {
+      return sendResponse(res, 403, false, 'Access Denied: Only Owner and Operator can transfer requests.');
     }
 
     const requestObj: any = await RequestModel.findById(id);

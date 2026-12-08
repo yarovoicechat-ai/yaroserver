@@ -17,16 +17,16 @@ import {
 } from '../utils/roleHierarchyRank';
 
 const ROLE_KEY_ALIASES: Record<string, string[]> = {
-  'super-admin': ['superAdmin', 'super-admin', 'super_admin'],
-  'admin': ['admin'],
-  'country-manager': ['countryManager', 'country-manager', 'country_manager'],
-  'state-manager': ['stateManager', 'state-manager', 'state_manager'],
-  'bd-leader': ['bdLeader', 'bd-leader', 'bd_leader'],
+  'super-admin': ['superAdmin', 'super-admin', 'super_admin', 'superadmin', 'Super Admin'],
+  'admin': ['admin', 'Admin'],
+  'country-manager': ['countryManager', 'country-manager', 'country_manager', 'countrymanager', 'Country Manager'],
+  'state-manager': ['stateManager', 'state-manager', 'state_manager', 'statemanager', 'State Manager'],
+  'bd-leader': ['bdLeader', 'bd-leader', 'bd_leader', 'bdleader', 'BD Leader'],
   'bd': ['bd', 'BD'],
-  'agency': ['agency'],
-  'operator': ['operator'],
-  'seller': ['coinSeller', 'seller', 'coin-seller'],
-  'host': ['host'],
+  'agency': ['agency', 'Agency'],
+  'operator': ['operator', 'Operator'],
+  'seller': ['coinSeller', 'seller', 'coin-seller', 'coinseller', 'Coin Seller'],
+  'host': ['host', 'Host'],
 };
 
 const normalizeRoleBucket = (u: any): string => {
@@ -80,6 +80,38 @@ const buildRoleQuery = (roleKey: string): Record<string, any> => {
         { isHost: true },
         { isApprovedHost: true },
         { hostStatus: 'approved' },
+      ],
+    };
+  }
+  if (key === 'country-manager') {
+    return {
+      $or: [
+        { role: { $in: aliases || ['countryManager', 'country-manager'] } },
+        { isCountryManager: true },
+      ],
+    };
+  }
+  if (key === 'state-manager') {
+    return {
+      $or: [
+        { role: { $in: aliases || ['stateManager', 'state-manager'] } },
+        { isStateManager: true },
+      ],
+    };
+  }
+  if (key === 'super-admin') {
+    return {
+      $or: [
+        { role: { $in: aliases || ['superAdmin', 'super-admin'] } },
+        { isSuperAdmin: true },
+      ],
+    };
+  }
+  if (key === 'admin') {
+    return {
+      $or: [
+        { role: { $in: aliases || ['admin'] } },
+        { isAdmin: true },
       ],
     };
   }
@@ -309,6 +341,7 @@ export const getUnifiedRoleList = async (req: AuthRequest, res: Response) => {
 
         return {
           ...m,
+          name: m.name || m.userName || m.email || ROLE_LABELS_MAP[normalizeCanonicalRole(m.role)] || `User ${m.userId || ''}`.trim(),
           roleBucket: normalizeRoleBucket(m),
           countryName: countryLabel,
           beans: Number(m.beans || m.coins || 0),
@@ -655,22 +688,26 @@ export const deleteUnifiedMember = async (req: AuthRequest, res: Response) => {
   }
 };
 
-const canActorModifyHierarchy = (actor: any): boolean => {
-  const role = String(actor?.role || '').toLowerCase();
-  if (['owner', 'operator', 'superadmin', 'super-admin', 'admin', 'countrymanager', 'statemanager'].includes(role)) {
-    return true;
-  }
-  return Boolean(actor?.officialPowers?.isFullPower || actor?.officialPowers?.canManageAdmins);
+const canActorModifyHierarchy = (actor: any) => {
+  const role = normalizeCanonicalRole(actor?.role);
+  return role === 'owner' || role === 'operator';
 };
 
 /**
  * GET /api/admin/roles/transfer-targets
  * Lists accounts whose role rank is strictly higher than the member/request being transferred.
+ * Restricted strictly to Owner and Operator.
  */
 export const getTransferTargets = async (req: AuthRequest, res: Response) => {
   try {
     const authUser = req.user;
     if (!authUser) return res.status(401).json({ success: false, message: 'Unauthorized' });
+    if (!canActorModifyHierarchy(authUser)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access Denied: Only Owner and Operator can transfer roles',
+      });
+    }
 
     const { targetRole, memberId, requestId, search = '' } = req.query as Record<string, string>;
     let resolvedTargetRole = targetRole || '';
@@ -693,7 +730,7 @@ export const getTransferTargets = async (req: AuthRequest, res: Response) => {
     const targets = await findEligibleHigherParents(resolvedTargetRole || 'user', {
       excludeUserId,
       search,
-      limit: 120,
+      limit: 200,
     });
 
     return res.status(200).json({
