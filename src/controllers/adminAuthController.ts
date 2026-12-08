@@ -14,7 +14,7 @@ import { AuthRequest } from '../middlewares/authorize.middleware';
 import { RechargeHistory } from '../models/RechargeHistory';
 import { AuthType, Gender, RechargeType, UserRole } from '../constants/user';
 import { HierarchyScopeService } from '../utils/hierarchyScope';
-import { getAccountRoleScope, PANEL_ACCOUNT_ROLES, APP_ACCOUNT_ROLES } from '../utils/accountScope';
+import { getAccountRoleScope, LOGIN_PANEL_ACCOUNT_ROLES, PANEL_ACCOUNT_ROLES, APP_ACCOUNT_ROLES } from '../utils/accountScope';
 import { generateApplicantPassword } from '../utils/applicantPassword';
 
 // Admin login — Email + Password only. No username, no mobile.
@@ -60,7 +60,7 @@ export const adminLogin = async (
         // Find user by email, username, phone, userId, meethiId, employeeCode, or specialCode
         const admin = await User.findOne({
             $or: searchQueries,
-            role: { $in: PANEL_ACCOUNT_ROLES },
+            role: { $in: LOGIN_PANEL_ACCOUNT_ROLES || PANEL_ACCOUNT_ROLES },
             $and: [
                 { $or: [{ isDeleted: false }, { isDeleted: { $exists: false } }] }
             ]
