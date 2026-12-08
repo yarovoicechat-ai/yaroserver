@@ -15,6 +15,9 @@ export interface ISystemConfig extends Document {
   defaultSeatMicImage?: string;
   defaultSeatLockImage?: string;
   defaultRoomThemeImage?: string;
+  eventVolunteerThumbImage?: string;
+  eventVolunteerHeroBgImage?: string;
+  eventVolunteerBasicTaskBgImage?: string;
   seatMicOptions?: Array<{ id: string; name: string; url: string }>;
   seatLockOptions?: Array<{ id: string; name: string; url: string }>;
   roomThemeOptions?: Array<{ id: string; name: string; url: string }>;
@@ -73,6 +76,9 @@ const SystemConfigSchema = new Schema<ISystemConfig>(
     defaultSeatMicImage: { type: String, default: '' },
     defaultSeatLockImage: { type: String, default: '' },
     defaultRoomThemeImage: { type: String, default: '' },
+    eventVolunteerThumbImage: { type: String, default: '' },
+    eventVolunteerHeroBgImage: { type: String, default: '' },
+    eventVolunteerBasicTaskBgImage: { type: String, default: '' },
     seatMicOptions: { type: Array, default: [] },
     seatLockOptions: { type: Array, default: [] },
     roomThemeOptions: { type: Array, default: [] },

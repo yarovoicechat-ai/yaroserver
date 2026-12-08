@@ -35,6 +35,9 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
       defaultSeatMicImage: config?.defaultSeatMicImage || '',
       defaultSeatLockImage: config?.defaultSeatLockImage || '',
       defaultRoomThemeImage: config?.defaultRoomThemeImage || '',
+      eventVolunteerThumbImage: config?.eventVolunteerThumbImage || '',
+      eventVolunteerHeroBgImage: config?.eventVolunteerHeroBgImage || '',
+      eventVolunteerBasicTaskBgImage: config?.eventVolunteerBasicTaskBgImage || '',
       seatMicOptions: config?.seatMicOptions || [],
       seatLockOptions: config?.seatLockOptions || [],
       roomThemeOptions: config?.roomThemeOptions || [],
@@ -59,6 +62,7 @@ export const updateAppConfig = async (req: Request, res: Response) => {
       isChangeAgencyEnabled, isBecomeAgencyEnabled, isOfflineCoinEnabled,
       maintenanceMode, metadata, feature, enabled,
       defaultSeatMicImage, defaultSeatLockImage, defaultRoomThemeImage,
+      eventVolunteerThumbImage, eventVolunteerHeroBgImage, eventVolunteerBasicTaskBgImage,
       seatMicOptions, seatLockOptions, roomThemeOptions,
       dailyCheckinRewards, dailyTasksList,
     } = req.body;
@@ -91,6 +95,9 @@ export const updateAppConfig = async (req: Request, res: Response) => {
     if (defaultSeatMicImage !== undefined) update.defaultSeatMicImage = String(defaultSeatMicImage);
     if (defaultSeatLockImage !== undefined) update.defaultSeatLockImage = String(defaultSeatLockImage);
     if (defaultRoomThemeImage !== undefined) update.defaultRoomThemeImage = String(defaultRoomThemeImage);
+    if (eventVolunteerThumbImage !== undefined) update.eventVolunteerThumbImage = String(eventVolunteerThumbImage);
+    if (eventVolunteerHeroBgImage !== undefined) update.eventVolunteerHeroBgImage = String(eventVolunteerHeroBgImage);
+    if (eventVolunteerBasicTaskBgImage !== undefined) update.eventVolunteerBasicTaskBgImage = String(eventVolunteerBasicTaskBgImage);
     if (Array.isArray(seatMicOptions)) update.seatMicOptions = seatMicOptions;
     if (Array.isArray(seatLockOptions)) update.seatLockOptions = seatLockOptions;
     if (Array.isArray(roomThemeOptions)) update.roomThemeOptions = roomThemeOptions;

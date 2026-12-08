@@ -387,6 +387,7 @@ import {
     adminGetRoomEvents,
     adminApproveRoomEvent,
     adminRejectRoomEvent,
+    adminUpdateRoomEvent,
 } from '../controllers/roomEventController';
 router.get('/events', verifyToken, getActivityEvents);
 router.post('/events', verifyToken, createActivityEvent);
@@ -398,6 +399,7 @@ router.post('/events/broadcast', verifyToken, broadcastEvent);
 
 // ============ Room Events Review (Accept / Reject + Yaro Official Notice) ============
 router.get('/room-events', verifyToken, adminGetRoomEvents);
+router.patch('/room-events/:id', verifyToken, adminUpdateRoomEvent);
 router.post('/room-events/:id/approve', verifyToken, adminApproveRoomEvent);
 router.post('/room-events/:id/reject', verifyToken, adminRejectRoomEvent);
 
@@ -1071,11 +1073,17 @@ import {
   toggleUnifiedMemberBlock,
   resetUnifiedMemberPassword,
   deleteUnifiedMember,
+  getTransferTargets,
+  changeUnifiedMemberRole,
+  transferUnifiedMemberParent,
 } from '../controllers/roleHierarchyListController';
 
 // Unified Role Directory, Recursive Downline & Performance Analytics
+router.get('/roles/transfer-targets', verifyToken, getTransferTargets);
 router.get('/roles/:roleKey/list', verifyToken, getUnifiedRoleList);
 router.get('/roles/member/:id/downline', verifyToken, getMemberDownlineAndPerformance);
+router.post('/roles/member/:id/change-role', verifyToken, changeUnifiedMemberRole);
+router.post('/roles/member/:id/transfer-parent', verifyToken, transferUnifiedMemberParent);
 router.patch('/roles/member/:id/toggle-block', verifyToken, toggleUnifiedMemberBlock);
 router.post('/roles/member/:id/reset-password', verifyToken, resetUnifiedMemberPassword);
 router.delete('/roles/member/:id', verifyToken, deleteUnifiedMember);

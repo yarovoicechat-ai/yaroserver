@@ -18,6 +18,7 @@ import {
   approveRequest,
   rejectRequest,
   transferRequest,
+  changeRequestRole,
   getAuditLogs,
   getMyPermissions,
   syncPermissions,
@@ -73,6 +74,7 @@ router.patch('/requests/:id/password', updateRequestPassword);
 router.post('/requests/:id/approve', approveRequest);
 router.post('/requests/:id/reject', rejectRequest);
 router.post('/requests/:id/transfer', transferRequest);
+router.post('/requests/:id/change-role', changeRequestRole);
 
 // ============ Audit Logs ============
 router.get('/audit-logs', checkPermission('menus', 'Settings'), getAuditLogs);

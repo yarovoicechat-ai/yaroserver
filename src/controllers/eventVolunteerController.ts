@@ -10,6 +10,7 @@ import {
 import { RoomEvent } from '../models/roomEvent.model';
 import { User } from '../models/user.model';
 import { StoreItem } from '../models/storeItem.model';
+import SystemConfig from '../models/systemConfig.model';
 import { createNotification } from './notificationController';
 import {
     buildAutoEquipUpdateForAsset,
@@ -216,7 +217,7 @@ export const getEventVolunteerStatus = async (req: AuthRequest, res: Response) =
 
         const { periodKey, weekStart } = getCurrentBasicWeekWindow();
 
-        const [tasks, userEvents, userClaims] = await Promise.all([
+        const [tasks, userEvents, userClaims, sysCfg]: any = await Promise.all([
             EventVolunteerTask.find({ isActive: true }).sort({ tab: 1, sortOrder: 1, level: 1 }).lean(),
             RoomEvent.find({
                 createdBy: user._id,
@@ -227,6 +228,9 @@ export const getEventVolunteerStatus = async (req: AuthRequest, res: Response) =
                 .limit(200)
                 .lean(),
             EventVolunteerClaim.find({ userId: user._id }).lean(),
+            SystemConfig.findOne({ key: 'global_config' })
+                .select('eventVolunteerThumbImage eventVolunteerHeroBgImage eventVolunteerBasicTaskBgImage')
+                .lean(),
         ]);
 
         const basicClaimedTaskIds = new Set(
@@ -305,6 +309,11 @@ export const getEventVolunteerStatus = async (req: AuthRequest, res: Response) =
             periodKey,
             weekStart,
             eventCreateFee: EVENT_CREATE_COIN_FEE,
+            visuals: {
+                thumbImageUrl: sysCfg?.eventVolunteerThumbImage || '',
+                heroBgImageUrl: sysCfg?.eventVolunteerHeroBgImage || '',
+                basicTaskBgImageUrl: sysCfg?.eventVolunteerBasicTaskBgImage || '',
+            },
             basicTasks,
             advanceTasks,
             myEventsSummary: {
@@ -582,7 +591,7 @@ export const adminListEventVolunteerTasks = async (req: Request, res: Response) 
         }
         await ensureDefaultVolunteerTasks();
 
-        const [tasks, storeItems, totalClaims] = await Promise.all([
+        const [tasks, storeItems, totalClaims, sysCfg]: any = await Promise.all([
             EventVolunteerTask.find().sort({ tab: 1, sortOrder: 1, level: 1 }).lean(),
             StoreItem.find({ isActive: true })
                 .select('_id name category imageUrl animationUrl uniqueId validity')
@@ -590,6 +599,9 @@ export const adminListEventVolunteerTasks = async (req: Request, res: Response) 
                 .limit(300)
                 .lean(),
             EventVolunteerClaim.countDocuments(),
+            SystemConfig.findOne({ key: 'global_config' })
+                .select('eventVolunteerThumbImage eventVolunteerHeroBgImage eventVolunteerBasicTaskBgImage')
+                .lean(),
         ]);
 
         return sendResponse(res, 200, true, 'Event Volunteer tasks loaded', {
@@ -597,6 +609,11 @@ export const adminListEventVolunteerTasks = async (req: Request, res: Response) 
             storeItems,
             totalClaims,
             eventCreateFee: EVENT_CREATE_COIN_FEE,
+            visuals: {
+                thumbImageUrl: sysCfg?.eventVolunteerThumbImage || '',
+                heroBgImageUrl: sysCfg?.eventVolunteerHeroBgImage || '',
+                basicTaskBgImageUrl: sysCfg?.eventVolunteerBasicTaskBgImage || '',
+            },
         });
     } catch (error: any) {
         return sendResponse(res, 500, false, error.message || 'Failed to load Event Volunteer tasks');

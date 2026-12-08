@@ -7,6 +7,14 @@ import { User } from '../models/user.model';
 import { Agency } from '../models/agency.model';
 import { HierarchyScopeService } from '../utils/hierarchyScope';
 import { anonymizeSoftDeletedUser } from '../utils/accountScope';
+import {
+  applyNormalizedRoleFlags,
+  assignStrictHigherParent,
+  findEligibleHigherParents,
+  getRoleRank,
+  normalizeCanonicalRole,
+  ROLE_LABELS_MAP,
+} from '../utils/roleHierarchyRank';
 
 const ROLE_KEY_ALIASES: Record<string, string[]> = {
   'super-admin': ['superAdmin', 'super-admin', 'super_admin'],
@@ -583,5 +591,204 @@ export const deleteUnifiedMember = async (req: AuthRequest, res: Response) => {
     return res.status(200).json({ success: true, message: 'Member account soft-deleted' });
   } catch (err: any) {
     return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+const canActorModifyHierarchy = (actor: any): boolean => {
+  const role = String(actor?.role || '').toLowerCase();
+  if (['owner', 'operator', 'superadmin', 'super-admin', 'admin', 'countrymanager', 'statemanager'].includes(role)) {
+    return true;
+  }
+  return Boolean(actor?.officialPowers?.isFullPower || actor?.officialPowers?.canManageAdmins);
+};
+
+/**
+ * GET /api/admin/roles/transfer-targets
+ * Lists accounts whose role rank is strictly higher than the member/request being transferred.
+ */
+export const getTransferTargets = async (req: AuthRequest, res: Response) => {
+  try {
+    const authUser = req.user;
+    if (!authUser) return res.status(401).json({ success: false, message: 'Unauthorized' });
+
+    const { targetRole, memberId, requestId, search = '' } = req.query as Record<string, string>;
+    let resolvedTargetRole = targetRole || '';
+    let excludeUserId = '';
+
+    if (memberId && mongoose.Types.ObjectId.isValid(memberId)) {
+      const m: any = await User.findById(memberId).select('_id role').lean();
+      if (m) {
+        excludeUserId = String(m._id);
+        if (!resolvedTargetRole) resolvedTargetRole = m.role;
+      }
+    }
+
+    if (!resolvedTargetRole && requestId && mongoose.Types.ObjectId.isValid(requestId)) {
+      const { Request: RequestModel } = await import('../models/request.model');
+      const r: any = await RequestModel.findById(requestId).select('role requestType data').lean();
+      if (r) resolvedTargetRole = r.role || r.data?.role || r.requestType || 'user';
+    }
+
+    const targets = await findEligibleHigherParents(resolvedTargetRole || 'user', {
+      excludeUserId,
+      search,
+      limit: 120,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        targetRole: normalizeCanonicalRole(resolvedTargetRole || 'user'),
+        targetRoleRank: getRoleRank(resolvedTargetRole || 'user'),
+        targets,
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to load transfer targets' });
+  }
+};
+
+/**
+ * POST /api/admin/roles/member/:id/change-role
+ * Promote or downgrade any non-owner member across roles.
+ */
+export const changeUnifiedMemberRole = async (req: AuthRequest, res: Response) => {
+  try {
+    const authUser = req.user;
+    if (!authUser) return res.status(401).json({ success: false, message: 'Unauthorized' });
+    if (!canActorModifyHierarchy(authUser)) {
+      return res.status(403).json({ success: false, message: 'Access Denied: Insufficient permissions to change roles' });
+    }
+
+    const { targetRole, reason = '' } = req.body || {};
+    if (!targetRole) {
+      return res.status(400).json({ success: false, message: 'targetRole is required' });
+    }
+
+    const idParam = String(req.params.id || '').trim();
+    const lookupOrs: any[] = [];
+    if (mongoose.Types.ObjectId.isValid(idParam)) lookupOrs.push({ _id: idParam });
+    if (/^\d+$/.test(idParam)) lookupOrs.push({ userId: Number(idParam) });
+    if (lookupOrs.length === 0) {
+      return res.status(400).json({ success: false, message: 'Invalid member ID' });
+    }
+
+    const target: any = await User.findOne({ $or: lookupOrs, isDeleted: { $ne: true } });
+    if (!target) return res.status(404).json({ success: false, message: 'Member account not found' });
+    if (String(target.role).toLowerCase() === 'owner') {
+      return res.status(403).json({ success: false, message: 'Owner account role cannot be modified' });
+    }
+
+    const actorRole = normalizeCanonicalRole(authUser.role);
+    const nextRole = normalizeCanonicalRole(targetRole);
+    if (nextRole === 'owner') {
+      return res.status(403).json({ success: false, message: 'Cannot promote account to Owner' });
+    }
+    if (actorRole !== 'owner' && getRoleRank(nextRole) > getRoleRank(actorRole)) {
+      return res.status(403).json({
+        success: false,
+        message: `You cannot promote someone above your own role (${ROLE_LABELS_MAP[actorRole] || actorRole})`,
+      });
+    }
+
+    const result = await applyNormalizedRoleFlags(target, nextRole);
+
+    const { TransferHistory } = await import('../models/transferHistory.model');
+    await TransferHistory.create({
+      targetUserId: target._id,
+      transferType: 'Role_Transfer',
+      oldParentRole: result.previousRole,
+      newParentRole: result.newRole,
+      transferredBy: authUser.id || authUser._id,
+      transferDate: new Date(),
+      reason: `Role ${result.direction}: ${ROLE_LABELS_MAP[result.previousRole] || result.previousRole} -> ${ROLE_LABELS_MAP[result.newRole] || result.newRole}${reason ? ` (${reason})` : ''}`,
+      status: 'Approved',
+    }).catch(() => null);
+
+    return res.status(200).json({
+      success: true,
+      message: `${target.name || target.userId} ${result.direction} from ${ROLE_LABELS_MAP[result.previousRole] || result.previousRole} to ${ROLE_LABELS_MAP[result.newRole] || result.newRole}`,
+      data: {
+        user: {
+          _id: String(target._id),
+          userId: target.userId,
+          name: target.name,
+          role: target.role,
+          roleLabel: ROLE_LABELS_MAP[result.newRole] || target.role,
+        },
+        ...result,
+      },
+    });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, message: err?.message || 'Failed to update role' });
+  }
+};
+
+/**
+ * POST /api/admin/roles/member/:id/transfer-parent
+ * Transfer any member under a strictly higher-role parent account.
+ */
+export const transferUnifiedMemberParent = async (req: AuthRequest, res: Response) => {
+  try {
+    const authUser = req.user;
+    if (!authUser) return res.status(401).json({ success: false, message: 'Unauthorized' });
+    if (!canActorModifyHierarchy(authUser)) {
+      return res.status(403).json({ success: false, message: 'Access Denied: Insufficient permissions to transfer members' });
+    }
+
+    const { newParentId, reason = '' } = req.body || {};
+    if (!newParentId) {
+      return res.status(400).json({ success: false, message: 'newParentId is required' });
+    }
+
+    const idParam = String(req.params.id || '').trim();
+    const targetOrs: any[] = [];
+    if (mongoose.Types.ObjectId.isValid(idParam)) targetOrs.push({ _id: idParam });
+    if (/^\d+$/.test(idParam)) targetOrs.push({ userId: Number(idParam) });
+
+    const parentQuery = String(newParentId).trim();
+    const parentOrs: any[] = [{ referralCode: parentQuery }, { specialCode: parentQuery }, { employeeCode: parentQuery }];
+    if (mongoose.Types.ObjectId.isValid(parentQuery)) parentOrs.push({ _id: parentQuery });
+    if (/^\d+$/.test(parentQuery)) parentOrs.push({ userId: Number(parentQuery) });
+
+    const [target, newParent]: any = await Promise.all([
+      targetOrs.length ? User.findOne({ $or: targetOrs, isDeleted: { $ne: true } }) : null,
+      User.findOne({ $or: parentOrs, isDeleted: { $ne: true } }),
+    ]);
+
+    if (!target) return res.status(404).json({ success: false, message: 'Target member not found' });
+    if (!newParent) return res.status(404).json({ success: false, message: 'Selected higher-role parent not found' });
+    if (String(target.role).toLowerCase() === 'owner') {
+      return res.status(403).json({ success: false, message: 'Owner account cannot be transferred' });
+    }
+
+    const outcome = await assignStrictHigherParent(target, newParent);
+
+    const { TransferHistory } = await import('../models/transferHistory.model');
+    await TransferHistory.create({
+      targetUserId: target._id,
+      transferType: 'Role_Transfer',
+      oldParentId: outcome.oldParentId || undefined,
+      oldParentRole: outcome.oldParentRole,
+      newParentId: newParent._id,
+      newParentRole: outcome.newParentRole,
+      transferredBy: authUser.id || authUser._id,
+      transferDate: new Date(),
+      reason: `Transferred under ${newParent.name} (${ROLE_LABELS_MAP[outcome.newParentRole] || outcome.newParentRole})${reason ? `. Note: ${reason}` : ''}`,
+      status: 'Approved',
+    }).catch(() => null);
+
+    return res.status(200).json({
+      success: true,
+      message: `${target.name || target.userId} transferred under ${newParent.name} (${ROLE_LABELS_MAP[outcome.newParentRole] || outcome.newParentRole})`,
+      data: {
+        userId: target.userId,
+        newParentId: String(newParent._id),
+        newParentName: newParent.name,
+        newParentRole: outcome.newParentRole,
+      },
+    });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, message: err?.message || 'Failed to transfer member' });
   }
 };

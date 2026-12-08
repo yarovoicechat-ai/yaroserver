@@ -430,6 +430,41 @@ export const adminApproveRoomEvent = async (req: AuthRequest, res: Response) => 
 };
 
 /**
+ * Update Room Event cover image / details from Management Panel
+ * PATCH /api/admin/room-events/:id
+ */
+export const adminUpdateRoomEvent = async (req: AuthRequest, res: Response) => {
+    try {
+        if (!canReviewRoomEvents(req.user)) {
+            return sendResponse(res, 403, false, 'Admin access required');
+        }
+        const event = await RoomEvent.findById(req.params.id);
+        if (!event) return sendResponse(res, 404, false, 'Room event not found');
+
+        const { imageUrl, title, description, tag } = req.body || {};
+        if (imageUrl !== undefined) event.imageUrl = String(imageUrl || '').trim();
+        if (title !== undefined && String(title).trim()) event.title = String(title).trim();
+        if (description !== undefined) event.description = String(description || '').trim();
+        if (tag !== undefined) event.tag = String(tag || '').trim();
+
+        await event.save();
+        try {
+            if (event.channelName) {
+                getIO().to(event.channelName).emit('room:event_updated', {
+                    eventId: String(event._id),
+                    imageUrl: event.imageUrl,
+                    status: event.status,
+                });
+            }
+        } catch (_) {}
+
+        return sendResponse(res, 200, true, 'Room event updated successfully', event);
+    } catch (error: any) {
+        return sendResponse(res, 500, false, error.message || 'Failed to update room event');
+    }
+};
+
+/**
  * Reject a Room Event -> marks rejected and sends notification to Yaro Official
  * POST /api/admin/room-events/:id/reject
  */

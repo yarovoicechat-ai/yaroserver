@@ -32,6 +32,14 @@ import {
   sanitizeCredentialsForViewer,
   sanitizeRequestForViewer,
 } from '../utils/requestResponseSanitizer';
+import {
+  applyNormalizedRoleFlags,
+  assignStrictHigherParent,
+  getRoleRank,
+  normalizeCanonicalRole,
+  REQUEST_TYPE_BY_ROLE,
+  ROLE_LABELS_MAP,
+} from '../utils/roleHierarchyRank';
 import redis from '../configs/redisConfig';
 import { LockUnavailableError, withDistributedLock } from '../utils/distributedLock';
 import {
@@ -1643,61 +1651,188 @@ export const rejectRequest = async (req: AuthRequest, res: Response) => {
   }
 };
 
-export const transferRequest = async (req: AuthRequest, res: Response) => {
+export const changeRequestRole = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const { targetRecipient, newParentId, newParentRole, note = '' } = req.body;
+    const { targetRole, reason = '' } = req.body || {};
     const actor = req.user!;
-    const actorRole = (actor.role || '').toLowerCase();
+    const actorRole = normalizeCanonicalRole(actor?.role);
 
-    // STRICT PERMISSION: Only Owner and Operator have transfer power!
-    if (!['owner', 'operator'].includes(actorRole)) {
-      return sendResponse(res, 403, false, 'Access Denied: Only Platform Owner and Operator have transfer power.');
+    if (!['owner', 'operator', 'superAdmin', 'admin'].includes(actorRole)) {
+      return sendResponse(res, 403, false, 'Access Denied: Insufficient permissions to change request role.');
+    }
+    if (!targetRole) {
+      return sendResponse(res, 400, false, 'targetRole is required.');
     }
 
-    const requestObj = await RequestModel.findById(id);
+    const requestObj: any = await RequestModel.findById(id);
     if (!requestObj) {
       return sendResponse(res, 404, false, 'Request not found.');
     }
 
-    if (actorRole === 'operator') {
-      const ownerInfo = await HierarchyScopeService.getOwnerReferralInfo();
-      if (HierarchyScopeService.isOwnerReferral(requestObj, 'request', ownerInfo)) {
-        return sendResponse(res, 403, false, 'Access Denied: Owner referral requests are restricted to Platform Owner.');
+    const nextRole = normalizeCanonicalRole(targetRole);
+    if (nextRole === 'owner') {
+      return sendResponse(res, 403, false, 'Cannot promote a request to Owner.');
+    }
+    if (actorRole !== 'owner' && getRoleRank(nextRole) > getRoleRank(actorRole)) {
+      return sendResponse(
+        res,
+        403,
+        false,
+        `Cannot promote above your own role (${ROLE_LABELS_MAP[actorRole] || actorRole}).`
+      );
+    }
+
+    const prevRole = normalizeCanonicalRole(requestObj.role || requestObj.requestType);
+    const direction = getRoleRank(nextRole) > getRoleRank(prevRole) ? 'promoted' : getRoleRank(nextRole) < getRoleRank(prevRole) ? 'downgraded' : 'updated';
+
+    requestObj.role = nextRole;
+    if (REQUEST_TYPE_BY_ROLE[nextRole]) {
+      requestObj.requestType = REQUEST_TYPE_BY_ROLE[nextRole];
+    }
+    requestObj.data = { ...(requestObj.data || {}), role: nextRole };
+    requestObj.timeline = Array.isArray(requestObj.timeline) ? requestObj.timeline : [];
+    requestObj.timeline.push({
+      action: 'RoleChanged',
+      actor: (actor as any).name || actor.role,
+      actorRole: actor.role,
+      date: new Date(),
+      remarks: `Role ${direction} from ${ROLE_LABELS_MAP[prevRole] || prevRole} to ${ROLE_LABELS_MAP[nextRole] || nextRole}${reason ? ` (${reason})` : ''}`,
+    });
+    await requestObj.save();
+
+    // If an account is already linked or exists with same email/userId, update that user too
+    const appEmail = String(requestObj.data?.email || '').trim().toLowerCase();
+    const linkedOrs: any[] = [];
+    if (requestObj.createdUserId && mongoose.Types.ObjectId.isValid(String(requestObj.createdUserId))) {
+      linkedOrs.push({ _id: requestObj.createdUserId });
+    }
+    if (requestObj.userId) linkedOrs.push({ userId: Number(requestObj.userId) });
+    if (appEmail) linkedOrs.push({ email: appEmail });
+
+    if (linkedOrs.length > 0 && ['approved', 'active'].includes(String(requestObj.status || '').toLowerCase())) {
+      const linkedUsers = await User.find({ $or: linkedOrs, isDeleted: { $ne: true } });
+      for (const u of linkedUsers) {
+        if (String(u.role).toLowerCase() !== 'owner') {
+          await applyNormalizedRoleFlags(u, nextRole).catch(() => null);
+        }
       }
     }
 
-    const recipient = targetRecipient || newParentRole || 'Reassigned Recipient';
+    return sendResponse(
+      res,
+      200,
+      true,
+      `Request ${direction} to ${ROLE_LABELS_MAP[nextRole] || nextRole} successfully.`,
+      { request: sanitizeRequestForViewer(requestObj, actor.role), previousRole: prevRole, newRole: nextRole, direction }
+    );
+  } catch (error: any) {
+    return sendResponse(res, 500, false, error?.message || 'Could not change request role.');
+  }
+};
+
+export const transferRequest = async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { targetRecipient, newParentId, newParentRole, note = '', reason = '' } = req.body || {};
+    const actor = req.user!;
+    const actorRole = normalizeCanonicalRole(actor?.role);
+
+    if (!['owner', 'operator', 'superAdmin', 'admin'].includes(actorRole)) {
+      return sendResponse(res, 403, false, 'Access Denied: Insufficient permissions to transfer request.');
+    }
+
+    const requestObj: any = await RequestModel.findById(id);
+    if (!requestObj) {
+      return sendResponse(res, 404, false, 'Request not found.');
+    }
+
+    const applicantRole = normalizeCanonicalRole(requestObj.role || requestObj.data?.role || requestObj.requestType);
+    const parentQuery = String(newParentId || '').trim();
+    let newParentUser: any = null;
+    if (parentQuery) {
+      const parentOrs: any[] = [{ referralCode: parentQuery }, { specialCode: parentQuery }, { employeeCode: parentQuery }];
+      if (mongoose.Types.ObjectId.isValid(parentQuery)) parentOrs.push({ _id: parentQuery });
+      if (/^\d+$/.test(parentQuery)) parentOrs.push({ userId: Number(parentQuery) });
+      newParentUser = await User.findOne({ $or: parentOrs, isDeleted: { $ne: true } });
+      if (!newParentUser) {
+        return sendResponse(res, 404, false, 'Selected higher-role parent account not found.');
+      }
+      if (getRoleRank(newParentUser.role) <= getRoleRank(applicantRole)) {
+        return sendResponse(
+          res,
+          400,
+          false,
+          `Invalid transfer: "${newParentUser.name}" (${ROLE_LABELS_MAP[normalizeCanonicalRole(newParentUser.role)] || newParentUser.role}) must hold a strictly higher role than ${ROLE_LABELS_MAP[applicantRole] || applicantRole}.`
+        );
+      }
+    } else if (newParentRole && getRoleRank(newParentRole) <= getRoleRank(applicantRole)) {
+      return sendResponse(res, 400, false, 'Target parent role must be strictly higher than the applicant role.');
+    }
+
+    const parentRoleCanonical = newParentUser ? normalizeCanonicalRole(newParentUser.role) : normalizeCanonicalRole(newParentRole);
+    const recipient = newParentUser
+      ? `${newParentUser.name || ROLE_LABELS_MAP[parentRoleCanonical]} (${ROLE_LABELS_MAP[parentRoleCanonical] || parentRoleCanonical})`
+      : targetRecipient || ROLE_LABELS_MAP[parentRoleCanonical] || 'Reassigned Parent';
+
+    const parentRefCode = newParentUser?.referralCode || newParentUser?.specialCode || newParentUser?.employeeCode || '';
     requestObj.data = requestObj.data || {};
-    requestObj.data.invitedBy = `Transferred to ${recipient}`;
+    requestObj.data.invitedBy = recipient;
     requestObj.data.targetRecipient = recipient;
-    if (newParentId) {
+    if (parentRefCode) {
+      requestObj.referralCode = parentRefCode;
+      requestObj.data.referralCode = parentRefCode;
+    }
+    if (newParentUser) {
+      requestObj.data.assignedTo = String(newParentUser._id);
+      requestObj.referralUserId = String(newParentUser._id);
+      requestObj.referralRole = parentRoleCanonical;
+      requestObj.referralOwner = newParentUser.name || recipient;
+    } else if (newParentId) {
       requestObj.data.assignedTo = newParentId;
       requestObj.referralUserId = String(newParentId);
+      requestObj.referralOwner = recipient;
     }
-    requestObj.referralOwner = recipient;
 
+    const noteText = note || reason || 'No specific note';
     requestObj.timeline.push({
       action: 'Transferred',
       actor: (actor as any).name || actor.role,
       actorRole: actor.role,
       date: new Date(),
-      remarks: `Transferred to ${recipient}. Note: ${note || 'No specific note'}`,
+      remarks: `Transferred under ${recipient}. Note: ${noteText}`,
     });
 
     await requestObj.save();
 
-    // Record in TransferHistory model
+    // If this request has a linked User account, sync its parent hierarchy too
+    const linkedOrs: any[] = [];
+    const appEmail = String(requestObj.data?.email || '').trim().toLowerCase();
+    if (requestObj.createdUserId && mongoose.Types.ObjectId.isValid(String(requestObj.createdUserId))) {
+      linkedOrs.push({ _id: requestObj.createdUserId });
+    }
+    if (requestObj.userId) linkedOrs.push({ userId: Number(requestObj.userId) });
+    if (appEmail) linkedOrs.push({ email: appEmail });
+
+    if (newParentUser && linkedOrs.length > 0) {
+      const linkedUsers = await User.find({ $or: linkedOrs, isDeleted: { $ne: true } });
+      for (const u of linkedUsers) {
+        if (getRoleRank(newParentUser.role) > getRoleRank(u.role)) {
+          await assignStrictHigherParent(u, newParentUser).catch(() => null);
+        }
+      }
+    }
+
     try {
       const { TransferHistory } = await import('../models/transferHistory.model');
       await TransferHistory.create({
         transferType: 'Role_Transfer',
         oldParentRole: requestObj.referralRole || '',
-        newParentId: newParentId || undefined,
-        newParentRole: recipient,
+        newParentId: newParentUser?._id || (mongoose.Types.ObjectId.isValid(parentQuery) ? parentQuery : undefined),
+        newParentRole: parentRoleCanonical || recipient,
         transferredBy: actor.id,
         transferDate: new Date(),
-        reason: `EMS Request (${requestObj.requestType}) transferred to ${recipient}. Note: ${note || 'None'}`,
+        reason: `EMS Request (${requestObj.requestType}) transferred under ${recipient}. Note: ${noteText}`,
         status: 'Approved',
       });
     } catch (e: any) {
@@ -1709,10 +1844,10 @@ export const transferRequest = async (req: AuthRequest, res: Response) => {
       actor.role,
       'Transfer',
       (requestObj as any)._id.toString(),
-      `Transferred request type ${requestObj.requestType} to ${recipient}. Note: ${note || ''}`
+      `Transferred request ${requestObj.requestType} under ${recipient}. Note: ${noteText}`
     );
 
-    return sendResponse(res, 200, true, `Request transferred to ${recipient} successfully.`, {
+    return sendResponse(res, 200, true, `Transferred under ${recipient} successfully.`, {
       request: sanitizeRequestForViewer(requestObj, actor.role),
     });
   } catch (error: any) {

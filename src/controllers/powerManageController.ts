@@ -270,12 +270,18 @@ export const getPowerManageAssetCatalog = async (req: AuthRequest, res: Response
 };
 
 export const giftAssetViaPowerManage = async (req: AuthRequest, res: Response) => {
-  const { targetUserId, userQuery, assetQuery, assetId, durationDays = 7, autoEquip = true, message = '', items } = req.body || {};
+  const { targetUserId, userQuery, assetQuery, assetId, durationDays = 7, autoEquip = true, message = '', items, grants } = req.body || {};
+  const rawList = Array.isArray(grants) && grants.length > 0
+    ? grants
+    : Array.isArray(items) && items.length > 0
+      ? items
+      : [{ assetQuery: assetQuery || assetId, durationDays: Number(durationDays) ?? 7, autoEquip: Boolean(autoEquip) }];
   req.body = {
     userQuery: userQuery || targetUserId,
-    items: Array.isArray(items) && items.length > 0
-      ? items
-      : [{ assetQuery: assetQuery || assetId, durationDays: Number(durationDays) || 7, autoEquip: Boolean(autoEquip) }],
+    assetQuery: assetQuery || assetId,
+    durationDays: Number(durationDays) ?? 7,
+    autoEquip: Boolean(autoEquip),
+    grants: rawList,
     message,
   };
   return grantAssetWithQuota(req, res);

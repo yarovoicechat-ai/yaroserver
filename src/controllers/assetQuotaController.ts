@@ -30,12 +30,15 @@ export interface SingleGrantInput {
  * Helper to resolve StoreItem by uniqueId, _id, or name
  */
 async function resolveStoreAsset(assetQuery: string): Promise<any> {
+  const cleanQuery = String(assetQuery || '').trim();
+  if (!cleanQuery) return null;
+  const escaped = cleanQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const assetConditions: any[] = [
-    { uniqueId: String(assetQuery).trim() },
-    { name: new RegExp(`^${String(assetQuery).trim()}$`, 'i') },
+    { uniqueId: cleanQuery },
+    { name: new RegExp(`^${escaped}$`, 'i') },
   ];
-  if (mongoose.Types.ObjectId.isValid(String(assetQuery))) {
-    assetConditions.push({ _id: assetQuery });
+  if (mongoose.Types.ObjectId.isValid(cleanQuery)) {
+    assetConditions.push({ _id: cleanQuery });
   }
   return await StoreItem.findOne({ $or: assetConditions });
 }
@@ -335,6 +338,7 @@ export const grantAssetWithQuota = async (req: AuthRequest, res: Response) => {
       assetQuery,
       durationDays,
       grants, // Optional array of { assetQuery, durationDays, autoEquip }
+      items,  // Alias supported from Power Manage mobile client
       message = '',
       autoEquip = true,
     } = req.body;
@@ -345,13 +349,15 @@ export const grantAssetWithQuota = async (req: AuthRequest, res: Response) => {
 
     // Build grants list to process
     const itemsToGrant: SingleGrantInput[] = [];
-    if (Array.isArray(grants) && grants.length > 0) {
-      for (const g of grants) {
-        if (g.assetQuery && g.durationDays !== undefined) {
+    const batchGrants = Array.isArray(grants) && grants.length > 0 ? grants : items;
+    if (Array.isArray(batchGrants) && batchGrants.length > 0) {
+      for (const g of batchGrants) {
+        const gQuery = g?.assetQuery || g?.assetId;
+        if (gQuery) {
           itemsToGrant.push({
-            assetQuery: g.assetQuery,
-            durationDays: parseInt(String(g.durationDays), 10) || 0,
-            autoEquip: g.autoEquip !== undefined ? g.autoEquip : autoEquip,
+            assetQuery: String(gQuery),
+            durationDays: g?.durationDays !== undefined ? (parseInt(String(g.durationDays), 10) || 0) : 7,
+            autoEquip: g?.autoEquip !== undefined ? Boolean(g.autoEquip) : Boolean(autoEquip),
           });
         }
       }
