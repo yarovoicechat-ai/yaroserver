@@ -54,11 +54,12 @@ export async function ensureUserHostCode(userId: mongoose.Types.ObjectId | strin
 
 // Default Commission Tiers (Target Beans/Revenue -> % Commission)
 export const DEFAULT_COMMISSION_TIERS = [
-    { target: 100000, percent: 10 },
-    { target: 500000, percent: 15 },
-    { target: 1000000, percent: 20 },
-    { target: 3000000, percent: 25 },
-    { target: 5000000, percent: 30 }
+    { target: 0, percent: 2 },
+    { target: 5000000, percent: 4 },
+    { target: 10000000, percent: 6 },
+    { target: 50000000, percent: 8 },
+    { target: 100000000, percent: 10 },
+    { target: 300000000, percent: 12 }
 ];
 
 /**
@@ -87,7 +88,7 @@ export const getAgencyCenter = async (req: AuthRequest, res: Response) => {
                     code,
                     ownerId: user._id,
                     logo: user.image || '',
-                    commissionRate: 15,
+                    commissionRate: 2,
                     commissionTiers: DEFAULT_COMMISSION_TIERS,
                     balance: 0,
                     status: 'active'
@@ -122,10 +123,8 @@ export const getAgencyCenter = async (req: AuthRequest, res: Response) => {
             isDeleted: { $ne: true }
         }).select('name code logo commissionRate balance status ownerId createdAt').lean();
 
-        // Target calculations
-        const tiers = agency.commissionTiers && agency.commissionTiers.length > 0
-            ? agency.commissionTiers
-            : DEFAULT_COMMISSION_TIERS;
+        // Target calculations using current Agency Center commission schedule (2%..12%)
+        const tiers = DEFAULT_COMMISSION_TIERS;
 
         // Calculate achieved beans of hosts this month (or total balance)
         const totalBeans = hosts.reduce((acc, h) => acc + (h.beans || 0), 0);
@@ -439,7 +438,7 @@ export const approveHostByAgency = async (req: AuthRequest, res: Response) => {
                     code: newCode,
                     ownerId: hostUser._id,
                     logo: meta.agencyLogo || hostUser.image || '',
-                    commissionRate: 15,
+                    commissionRate: 2,
                     commissionTiers: DEFAULT_COMMISSION_TIERS,
                     balance: 0,
                     status: 'active',
@@ -920,7 +919,7 @@ export const searchAgencyByUserId = async (req: AuthRequest, res: Response) => {
                     code,
                     ownerId: ownerDoc._id,
                     logo: ownerDoc.image || '',
-                    commissionRate: 15,
+                    commissionRate: 2,
                     commissionTiers: DEFAULT_COMMISSION_TIERS,
                     balance: 0,
                     status: 'active',
@@ -1352,7 +1351,7 @@ export const requestChangeAgency = async (req: AuthRequest, res: Response) => {
                     code: `AGY-${ownerDoc.userId || Math.floor(10000 + Math.random() * 90000)}`,
                     ownerId: ownerDoc._id,
                     logo: ownerDoc.image || '',
-                    commissionRate: 15,
+                    commissionRate: 2,
                     commissionTiers: DEFAULT_COMMISSION_TIERS,
                     balance: 0,
                     status: 'active',

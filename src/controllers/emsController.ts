@@ -22,7 +22,7 @@ import { RecruitmentApplication } from '../models/recruitmentApplication.model';
 import sendResponse from '../utils/reponse';
 import { generateSecureHash } from '../utils/passwordHelper';
 import { generateUniqueId } from '../utils/generator';
-import { ROLE_PERMISSION_MATRIX } from '../configs/rbacMatrix';
+import { ROLE_PERMISSION_MATRIX, normalizeRbacRole } from '../configs/rbacMatrix';
 import { PAGE_PERMISSION_REGISTRY } from '../configs/permissionRegistry';
 import { HierarchyScopeService } from '../utils/hierarchyScope';
 import mongoose from 'mongoose';
@@ -266,7 +266,8 @@ export const getMyPermissions = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 401, false, 'Unauthorized - No user attached');
     }
 
-    if (['owner', 'superAdmin', 'admin', 'agency', 'operator', 'coinSeller', 'customerSupport'].includes(user.role)) {
+    const canonicalRole = normalizeRbacRole(user.role);
+    if (canonicalRole === 'owner') {
       return sendResponse(res, 200, true, 'Full Management Permissions', {
         menus: ['*'],
         pages: ['*'],
@@ -282,12 +283,18 @@ export const getMyPermissions = async (req: AuthRequest, res: Response) => {
     let permission = await Permission.findOne({ targetType: 'user', targetId: user.id.toString() });
     if (!permission) {
       // Check role default
-      permission = await Permission.findOne({ targetType: 'role', targetId: user.role });
+      permission = await Permission.findOne({
+        targetType: 'role',
+        targetId: { $in: [user.role, canonicalRole] },
+      });
     }
 
     if (!permission) {
       // Return default permissions matching user role immediately
-      const fallback = defaultRolePermissions[user.role] || defaultRolePermissions.host;
+      const fallback =
+        defaultRolePermissions[canonicalRole] ||
+        defaultRolePermissions[user.role] ||
+        defaultRolePermissions.host;
       return sendResponse(res, 200, true, 'Default role permissions fallback', {
         menus: fallback.menus,
         pages: fallback.pages,

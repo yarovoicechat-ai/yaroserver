@@ -73,5 +73,20 @@ test('Official ID Powers are Owner-only and Bans are Owner/Operator-only in RBAC
   // Same-post route guards
   assert.equal(isRouteAllowed('admin', '/admins/create'), false);
   assert.equal(isRouteAllowed('superAdmin', '/super-admins/create'), false);
+  assert.equal(isRouteAllowed('super-admin', '/super-admins/create'), false);
   assert.equal(isRouteAllowed('countryManager', '/country-managers/create'), false);
+  assert.equal(isRouteAllowed('country-manager', '/country-managers/create'), false);
+
+  // Scoped panel options: Super Admin / Admin / Country Manager must not see Owner/Operator system tools or User Refer & Earn
+  for (const restricted of ['/app-releases', '/screen-security', '/tasks', '/settings', '/logs', '/owner', '/referrals']) {
+    assert.equal(isRouteAllowed('superAdmin', restricted), false, `superAdmin must not access ${restricted}`);
+    assert.equal(isRouteAllowed('super-admin', restricted), false, `super-admin must not access ${restricted}`);
+    assert.equal(isRouteAllowed('admin', restricted), false, `admin must not access ${restricted}`);
+    assert.equal(isRouteAllowed('countryManager', restricted), false, `countryManager must not access ${restricted}`);
+  }
+
+  // Staff referral links remain accessible to hierarchy roles
+  for (const role of ['countryManager', 'stateManager', 'superAdmin', 'admin', 'bdLeader', 'bd', 'agency']) {
+    assert.equal(isRouteAllowed(role, '/referrals/links'), true, `${role} should access /referrals/links`);
+  }
 });

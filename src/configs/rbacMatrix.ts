@@ -22,6 +22,22 @@ const SUPER_ADMIN_DENIED_ROUTES = [
   '/host-management',
   '/withdrawals',
   '/sellers',
+  '/recharges',
+  '/finance',
+  '/app-releases',
+  '/screen-security',
+  '/tasks',
+  '/settings',
+  '/logs',
+  '/owner',
+  '/room-pk',
+  '/video-access',
+  '/live',
+  '/events',
+  '/messages',
+  '/moderation',
+  '/store',
+  '/gifts',
 ];
 
 const ADMIN_DENIED_ROUTES = [
@@ -44,6 +60,22 @@ const ADMIN_DENIED_ROUTES = [
   '/host-management',
   '/withdrawals',
   '/sellers',
+  '/recharges',
+  '/finance',
+  '/app-releases',
+  '/screen-security',
+  '/tasks',
+  '/settings',
+  '/logs',
+  '/owner',
+  '/room-pk',
+  '/video-access',
+  '/live',
+  '/events',
+  '/messages',
+  '/moderation',
+  '/store',
+  '/gifts',
 ];
 
 const OPERATOR_DENIED_ROUTES = [
@@ -104,6 +136,7 @@ const countryManagerPermissions: RoleDefinition = {
     '/recruitment',
     '/requests',
     '/referrals/links',
+    '/reports',
   ],
   allowedModules: [
     'dashboard',
@@ -156,6 +189,7 @@ const stateManagerPermissions: RoleDefinition = {
     '/recruitment',
     '/requests',
     '/referrals/links',
+    '/reports',
   ],
   allowedModules: [
     'dashboard',
@@ -283,9 +317,17 @@ export const ROLE_PERMISSION_MATRIX: Record<string, RoleDefinition> = {
     name: 'Super Admin',
     allowedRoutes: [
       '/dashboard',
+      '/team',
+      '/employees',
       '/admins',
       '/admins/create',
       '/admins/request',
+      '/bd-leaders',
+      '/bd-leaders/create',
+      '/bd-leaders/request',
+      '/bds',
+      '/bds/create',
+      '/bds/request',
       '/agencies',
       '/agencies/create',
       '/agencies/request',
@@ -297,8 +339,9 @@ export const ROLE_PERMISSION_MATRIX: Record<string, RoleDefinition> = {
       '/customer-support/request',
       '/reports',
       '/help-support',
-      '/referrals',
       '/referrals/links',
+      '/recruitment',
+      '/requests',
       '/profile',
     ],
     allowedModules: [
@@ -332,6 +375,8 @@ export const ROLE_PERMISSION_MATRIX: Record<string, RoleDefinition> = {
     name: 'Admin',
     allowedRoutes: [
       '/dashboard',
+      '/team',
+      '/employees',
       '/bd-leaders',
       '/bd-leaders/create',
       '/bd-leaders/request',
@@ -349,8 +394,9 @@ export const ROLE_PERMISSION_MATRIX: Record<string, RoleDefinition> = {
       '/customer-support/request',
       '/reports',
       '/help-support',
-      '/referrals',
       '/referrals/links',
+      '/recruitment',
+      '/requests',
       '/profile',
     ],
     allowedModules: [
@@ -425,11 +471,12 @@ export const ROLE_PERMISSION_MATRIX: Record<string, RoleDefinition> = {
     name: 'Agency',
     allowedRoutes: [
       '/dashboard',
+      '/team',
       '/hosts/create',
       '/hosts/request',
       '/hosts',
       '/my-hosts',
-      '/referrals',
+      '/requests',
       '/referrals/links',
       '/profile',
     ],
@@ -512,19 +559,29 @@ export const ROLE_PERMISSION_MATRIX: Record<string, RoleDefinition> = {
   },
 };
 
+export const normalizeRbacRole = (role?: string | null): string => {
+  const compactRole = String(role || '').trim().toLowerCase().replace(/[-_\s]/g, '');
+  if (!compactRole) return 'user';
+  if (compactRole === 'owner') return 'owner';
+  if (compactRole === 'operator') return 'operator';
+  if (compactRole === 'countrymanager') return 'countryManager';
+  if (compactRole === 'statemanager') return 'stateManager';
+  if (compactRole === 'superadmin') return 'superAdmin';
+  if (compactRole === 'admin') return 'admin';
+  if (compactRole === 'bdleader') return 'bdLeader';
+  if (compactRole === 'bd') return 'bd';
+  if (compactRole === 'agency') return 'agency';
+  if (compactRole === 'coinseller' || compactRole === 'seller') return 'coinSeller';
+  if (compactRole === 'customersupport' || compactRole === 'customerservice' || compactRole === 'cs') return 'customerSupport';
+  if (compactRole === 'host') return 'host';
+  return String(role || 'user');
+};
+
 /**
  * Check if a route is allowed for a given role
  */
 export const isRouteAllowed = (role: string, route: string): boolean => {
-  const compactRole = String(role || '').toLowerCase().replace(/[-_\s]/g, '');
-  const canonicalRole =
-    compactRole === 'countrymanager' ? 'countryManager'
-    : compactRole === 'statemanager' ? 'stateManager'
-    : compactRole === 'superadmin' ? 'superAdmin'
-    : compactRole === 'bdleader' ? 'bdLeader'
-    : compactRole === 'coinseller' ? 'coinSeller'
-    : compactRole === 'customersupport' || compactRole === 'customerservice' ? 'customerSupport'
-    : role;
+  const canonicalRole = normalizeRbacRole(role);
   const roleDef = ROLE_PERMISSION_MATRIX[canonicalRole] || ROLE_PERMISSION_MATRIX[role];
   if (!roleDef) return false;
   if (roleDef.allowedRoutes.includes('*')) return true;
@@ -536,22 +593,25 @@ export const isRouteAllowed = (role: string, route: string): boolean => {
   if (path === '/bans' || path.startsWith('/bans/') || path === '/device-limits' || path.startsWith('/device-limits/')) {
     return canonicalRole === 'owner' || canonicalRole === 'operator';
   }
-  if (path === '/team' || path.startsWith('/team/')) return ['owner', 'operator', 'countryManager', 'country-manager', 'stateManager', 'state-manager', 'superAdmin', 'super-admin', 'admin', 'bdLeader', 'bd-leader', 'bd', 'agency', 'host'].includes(role);
+  if (path === '/team' || path.startsWith('/team/')) return ['owner', 'operator', 'countryManager', 'stateManager', 'superAdmin', 'admin', 'bdLeader', 'bd', 'agency', 'host'].includes(canonicalRole);
 
+  if (canonicalRole !== 'owner' && (path === '/referrals' || path === '/referrals/user' || path.startsWith('/referrals/user/'))) {
+    return false;
+  }
 
-  if (role === 'superAdmin' && SUPER_ADMIN_DENIED_ROUTES.some(
+  if (canonicalRole === 'superAdmin' && SUPER_ADMIN_DENIED_ROUTES.some(
     (denied) => path === denied || path.startsWith(`${denied}/`)
   )) {
     return false;
   }
 
-  if (role === 'admin' && ADMIN_DENIED_ROUTES.some(
+  if (canonicalRole === 'admin' && ADMIN_DENIED_ROUTES.some(
     (denied) => path === denied || path.startsWith(`${denied}/`)
   )) {
     return false;
   }
 
-  if (role === 'operator' && OPERATOR_DENIED_ROUTES.some(
+  if (canonicalRole === 'operator' && OPERATOR_DENIED_ROUTES.some(
     (denied) => path === denied || path.startsWith(`${denied}/`)
   )) {
     return false;
@@ -569,7 +629,8 @@ export const isRouteAllowed = (role: string, route: string): boolean => {
  * Check if an action is permitted for a role on a module
  */
 export const hasPermission = (role: string, moduleName: string, actionName: string): boolean => {
-  const roleDef = ROLE_PERMISSION_MATRIX[role];
+  const canonicalRole = normalizeRbacRole(role);
+  const roleDef = ROLE_PERMISSION_MATRIX[canonicalRole] || ROLE_PERMISSION_MATRIX[role];
   if (!roleDef) return false;
   if (roleDef.allowedActions.includes('*')) return true;
 
