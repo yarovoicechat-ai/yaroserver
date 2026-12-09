@@ -1,11 +1,13 @@
 import { Response } from 'express';
 import mongoose from 'mongoose';
 import { User } from '../models/user.model';
+import { Room } from '../models/room.model';
 import { AuditLog } from '../models/auditLog.model';
 import { AuthRequest } from '../middlewares/authorize.middleware';
 import sendResponse from '../utils/reponse';
 import { generateUniqueId } from '../utils/generator';
 import { generateSecureHash } from '../utils/passwordHelper';
+import { isRoomIdAvailable } from '../utils/roomIdGenerator';
 
 /**
  * Owner-only: Create a Test ID or Fake ID that works like a normal user account.
@@ -27,6 +29,9 @@ export const createTestOrFakeUser = async (req: AuthRequest, res: Response) => {
       image = '',
       diamonds = 1000,
       coins = 10000,
+      customUserId,
+      customRoomId,
+      roomId,
     } = req.body || {};
 
     if (!['test', 'fake'].includes(accountType)) {
@@ -58,7 +63,28 @@ export const createTestOrFakeUser = async (req: AuthRequest, res: Response) => {
     }
 
     const hashedPassword = await generateSecureHash(String(password).trim());
-    const assignedUserId = await generateUniqueId();
+    let assignedUserId: number;
+    if (customUserId !== undefined && customUserId !== null && String(customUserId).trim() !== '') {
+      const parsedUid = Number(customUserId);
+      if (isNaN(parsedUid) || parsedUid <= 0) {
+        return sendResponse(res, 400, false, 'Custom User ID must be a valid positive integer.');
+      }
+      const existingUid = await User.findOne({ userId: parsedUid }).select('userId').lean();
+      if (existingUid) {
+        return sendResponse(res, 409, false, `User ID ${parsedUid} is already taken.`);
+      }
+      assignedUserId = parsedUid;
+    } else {
+      assignedUserId = await generateUniqueId();
+    }
+
+    const cleanRoomId = String(customRoomId || roomId || '').trim();
+    if (cleanRoomId) {
+      const roomCheck = await isRoomIdAvailable(cleanRoomId);
+      if (!roomCheck.available) {
+        return sendResponse(res, 409, false, roomCheck.reason || `Room ID ${cleanRoomId} is not available.`);
+      }
+    }
     const validGender = ['male', 'female', 'other'].includes(gender) ? gender : 'male';
     const defaultAvatar =
       validGender === 'female'
@@ -97,6 +123,20 @@ export const createTestOrFakeUser = async (req: AuthRequest, res: Response) => {
     });
 
     // Audit log
+    if (cleanRoomId) {
+      await Room.create({
+        title: `${newUser.name}'s Room`,
+        channelName: cleanRoomId,
+        ownerId: newUser._id,
+        category: 'Chat 💬',
+        seatCount: 8,
+        coverImage: newUser.image,
+        isCustomId: true,
+        isActive: true,
+        isArchived: false,
+      });
+    }
+
     await AuditLog.create({
       adminId: owner.id,
       action: `CREATE_${accountType.toUpperCase()}_ID`,
@@ -113,9 +153,11 @@ export const createTestOrFakeUser = async (req: AuthRequest, res: Response) => {
     });
 
     return sendResponse(res, 201, true, `${accountType === 'test' ? 'Test' : 'Fake'} ID created successfully.`, {
+      ...(cleanRoomId ? { roomId: cleanRoomId } : {}),
       user: {
         _id: newUser._id,
         userId: newUser.userId,
+        ...(cleanRoomId ? { roomId: cleanRoomId } : {}),
         name: newUser.name,
         accountType: newUser.accountType,
         isTestAccount: newUser.isTestAccount,
