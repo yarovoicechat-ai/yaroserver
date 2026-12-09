@@ -50,16 +50,7 @@ export const evaluateRoomInactivity = (input: RoomInactivityInput): RoomInactivi
     }
   }
 
-  if (input.supportsSpeechCheck !== false) {
-    const speechBaseline = Math.max(Number(input.seatedSince) || 0, Number(input.lastSpokeAt) || 0);
-    if (speechBaseline > 0 && now - speechBaseline >= limit) {
-      return {
-        shouldKick: true,
-        reason: 'no_speech',
-        message: 'Aapne seat par 10 minute se voice me baat nahi ki, isliye aapko room se bahar kar diya gaya.',
-      };
-    }
-  }
-
+  // Keep users who are actively seated with their microphone ON in the room.
+  // Do not auto-kick unmuted speakers if hardware mic levels dip or stay quiet.
   return { shouldKick: false, reason: null, message: null };
 };

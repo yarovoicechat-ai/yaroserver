@@ -66,13 +66,14 @@ export interface VoiceRoomState {
   admins?: string[];
   bannedChatUsers?: string[];
   mutedUsers?: string[];
+  stealthSockets?: Record<string, string>;
   updatedAt: number;
 }
 
 // Allow a short reconnect window for temporary socket drops before releasing a seat.
 // Key: `${roomId}:${userId}`
 const disconnectGraceTimers = new Map<string, NodeJS.Timeout>();
-const GRACE_PERIOD_MS = 45 * 1000;
+const GRACE_PERIOD_MS = 90 * 1000;
 
 const buildInitialSeats = (count: number, hostUser: any = null): VoiceRoomSeat[] => {
   const seats: VoiceRoomSeat[] = [];
@@ -111,6 +112,16 @@ const getVoiceRoomChannels = (roomId: string, rawRoomId: string) => Array.from(n
   `voice_room_channel:${normalizeRoomId(roomId)}`,
   ...(rawRoomId && rawRoomId !== normalizeRoomId(roomId) ? [`voice_room_channel:${rawRoomId}`] : []),
 ]));
+
+const resolveSocketRoomId = (socket: AuthenticatedSocket, rawRoomId: string): string => {
+  const normalizedRaw = normalizeRoomId(rawRoomId);
+  const boundRoomId = String((socket as any).voiceRoomId || '').trim();
+  const boundRawRoomId = String((socket as any).voiceRawRoomId || '').trim();
+  if (boundRoomId && (!rawRoomId || rawRoomId === boundRawRoomId || normalizedRaw === boundRoomId || normalizedRaw === normalizeRoomId(boundRawRoomId))) {
+    return boundRoomId;
+  }
+  return normalizedRaw;
+};
 
 const getSocketUserIds = (socket: AuthenticatedSocket): string[] => {
   const socketUser: any = socket.user || {};
@@ -706,27 +717,30 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     try {
       const rawRoomId = String(data?.roomId || "").trim();
       if (!rawRoomId) return;
-      const roomId = normalizeRoomId(rawRoomId);
-      await withRoomSeatLock(roomId, async () => {
+      const normalizedRawRoomId = normalizeRoomId(rawRoomId);
       const [roomDocument, userData] = await Promise.all([
         Room.findOne({
           $or: [
-            { channelName: roomId },
+            { channelName: normalizedRawRoomId },
             { channelName: rawRoomId },
-            { channelName: String(roomId) },
-            { channelName: String(rawRoomId) },
-            { customDisplayId: roomId },
+            { customDisplayId: normalizedRawRoomId },
             { customDisplayId: rawRoomId },
-            { uniqueId: roomId },
+            { uniqueId: normalizedRawRoomId },
             { uniqueId: rawRoomId },
+            { legacyId: normalizedRawRoomId },
+            { legacyId: rawRoomId },
             ...(Types.ObjectId.isValid(rawRoomId) ? [{ _id: rawRoomId }] : []),
-            ...(Types.ObjectId.isValid(roomId) ? [{ _id: roomId }] : []),
+            ...(Types.ObjectId.isValid(normalizedRawRoomId) ? [{ _id: normalizedRawRoomId }] : []),
           ],
         })
-          .select("ownerId channelName customDisplayId uniqueId isLocked isBanned banReason +pinHash")
+          .select("ownerId channelName customDisplayId uniqueId legacyId isLocked isBanned banReason +pinHash")
           .lean(),
         getCanonicalRoomUser(user, data?.user),
       ]);
+      const roomId = roomDocument?.channelName
+        ? normalizeRoomId(String(roomDocument.channelName))
+        : normalizedRawRoomId;
+      await withRoomSeatLock(roomId, async () => {
 
       const authUserDbId = String((user as any)?.id || (user as any)?._id || "").trim();
       const authUserNumId = String(user?.userId || "").trim();
@@ -911,13 +925,16 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const membershipId = wasOnline
         ? String((previousPresence as any)?.membershipId || `${previousPresence?.socketId || socket.id}:${Date.now()}`)
         : `${socket.id}:${Date.now()}`;
+      if (!state.stealthSockets) state.stealthSockets = {};
       if (isStealth) {
         if (state.onlineUsers[userData.userId]) {
           delete state.onlineUsers[userData.userId];
         }
+        state.stealthSockets[userData.userId] = socket.id;
       } else {
         // Rebind the reconnecting user's presence before stale presence cleanup.
         // This keeps their occupied seat when they return during the grace window.
+        delete state.stealthSockets[userData.userId];
         state.onlineUsers[userData.userId] = { ...userData, socketId: socket.id, membershipId };
       }
       if (reconnectingDuringGrace) {
@@ -927,34 +944,74 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
 
       // Prune stale ghost users/seats whose sockets disconnected across restarts/network drops
-      // (while preserving users currently inside a valid 45s reconnect grace window).
+      // (while preserving users currently inside a valid reconnect grace window, stealth users, and skipping if fetchSockets fails).
+      const prunedSeats: Array<{ seatIndex: number; userId: string }> = [];
       try {
-        const connectedSockets = await io.in(socketRoomChannel).fetchSockets().catch(() => []);
-        const liveSocketIds = new Set<string>(connectedSockets.map((s: any) => String(s.id)));
-        liveSocketIds.add(String(socket.id));
-
-        Object.entries(state.onlineUsers).forEach(([uid, pres]: [string, any]) => {
-          if (String(uid) === String(userData.userId)) return;
-          const uidTimerKey = `${roomId}:${uid}`;
-          if (disconnectGraceTimers.has(uidTimerKey)) return;
-          if (!pres?.socketId || !liveSocketIds.has(String(pres.socketId))) {
-            delete state.onlineUsers[uid];
-          }
+        let fetchSucceeded = true;
+        const channelList = Array.from(new Set([
+          ...getVoiceRoomChannels(roomId, rawRoomId),
+          ...(roomDocument?._id ? [`voice_room_channel:${String(roomDocument._id)}`] : []),
+        ]));
+        const connectedSockets = await io.in(channelList).fetchSockets().catch((fetchErr) => {
+          fetchSucceeded = false;
+          console.warn("[VoiceRoom] fetchSockets skipped stale pruning:", fetchErr?.message || fetchErr);
+          return [];
         });
+        if (fetchSucceeded) {
+          const liveSocketIds = new Set<string>(connectedSockets.map((s: any) => String(s.id)));
+          liveSocketIds.add(String(socket.id));
 
-        const activeOnlineIds = new Set<string>(Object.keys(state.onlineUsers || {}));
-        if (Array.isArray(state.seats)) {
-          state.seats = state.seats.map((seat) => {
-            if (!seat?.user) return seat;
-            const seatUid = String(seat.user.userId || (seat.user as any)._id || (seat.user as any).id || '');
-            if (!seatUid || seatUid === String(userData.userId)) return seat;
-            if (activeOnlineIds.has(seatUid) || disconnectGraceTimers.has(`${roomId}:${seatUid}`)) {
-              return seat;
+          Object.entries(state.onlineUsers).forEach(([uid, pres]: [string, any]) => {
+            if (String(uid) === String(userData.userId)) return;
+            const uidTimerKey = `${roomId}:${uid}`;
+            if (disconnectGraceTimers.has(uidTimerKey)) return;
+            if (!pres?.socketId || !liveSocketIds.has(String(pres.socketId))) {
+              delete state.onlineUsers[uid];
             }
-            return { ...seat, user: null, isMuted: true };
           });
+          Object.entries(state.stealthSockets || {}).forEach(([uid, sid]) => {
+            if (String(uid) === String(userData.userId)) return;
+            const uidTimerKey = `${roomId}:${uid}`;
+            if (disconnectGraceTimers.has(uidTimerKey)) return;
+            if (!sid || !liveSocketIds.has(String(sid))) {
+              delete state.stealthSockets![uid];
+            }
+          });
+
+          const activeOnlineIds = new Set<string>();
+          Object.entries(state.onlineUsers || {}).forEach(([uid, pres]: [string, any]) => {
+            [uid, pres?.userId, pres?._id, pres?.id].filter(Boolean).forEach((candidate) => {
+              activeOnlineIds.add(String(candidate));
+            });
+          });
+          Object.entries(state.stealthSockets || {}).forEach(([uid, sid]) => {
+            if (sid && liveSocketIds.has(String(sid))) {
+              activeOnlineIds.add(String(uid));
+            }
+          });
+
+          if (Array.isArray(state.seats)) {
+            state.seats = state.seats.map((seat) => {
+              if (!seat?.user) return seat;
+              const seatCandidateIds = [
+                seat.user.userId,
+                (seat.user as any)._id,
+                (seat.user as any).id,
+              ].filter(Boolean).map(String);
+              const seatUid = seatCandidateIds[0] || '';
+              if (!seatUid || seatCandidateIds.includes(String(userData.userId))) return seat;
+              const hasActivePresence = seatCandidateIds.some((id) =>
+                activeOnlineIds.has(id) || disconnectGraceTimers.has(`${roomId}:${id}`)
+              );
+              if (hasActivePresence) {
+                return seat;
+              }
+              prunedSeats.push({ seatIndex: seat.seatIndex, userId: seatUid });
+              return { ...seat, user: null, isMuted: true };
+            });
+          }
+          if (!state.seats[0]?.user) state.hostUser = null;
         }
-        if (!state.seats[0]?.user) state.hostUser = null;
       } catch (presenceErr) {
         console.warn("[VoiceRoom] Presence reconciliation warning:", presenceErr);
       }
@@ -986,7 +1043,10 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         ownerSeatUpdated = true;
       }
       if (!authorizedHost) {
-        const occupiedSeat = state.seats.find(seat => String(seat.user?.userId || '') === String(userData.userId));
+        const myIds = new Set([userData.userId, userData._id, userData.id].filter(Boolean).map(String));
+        const occupiedSeat = state.seats.find(seat =>
+          [seat.user?.userId, (seat.user as any)?._id, (seat.user as any)?.id].filter(Boolean).some(id => myIds.has(String(id)))
+        );
         if (occupiedSeat) {
           occupiedSeat.user = userData;
           refreshedMemberSeatIndex = occupiedSeat.seatIndex;
@@ -1019,11 +1079,14 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       if (isStealth) {
         shouldBroadcastJoin = false;
         (socket as any).isStealth = true;
+        if (!state.stealthSockets) state.stealthSockets = {};
+        state.stealthSockets[userData.userId] = socket.id;
         if (state.onlineUsers && state.onlineUsers[userData.userId]) {
           delete state.onlineUsers[userData.userId];
         }
       } else {
         (socket as any).isStealth = false;
+        if (state.stealthSockets) delete state.stealthSockets[userData.userId];
         state.onlineUsers[userData.userId] = {
           ...userData,
           socketId: socket.id,
@@ -1032,13 +1095,16 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
       (socket as any).voiceUser = userData;
 
-      // On room join/rejoin, clear any leftover mute for this user so they do not stay permanently muted
-      state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== String(userData.userId));
-      state.seats = state.seats.map((seat) =>
-        String(seat.user?.userId || '') === String(userData.userId)
-          ? { ...seat, isMuted: false }
-          : seat,
-      );
+      // On fresh room join, clear any leftover admin mute for this user so they do not stay permanently muted.
+      // Preserve explicit mute state across resyncs / brief reconnects.
+      if (!wasOnline && !data?.resync) {
+        state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== String(userData.userId));
+        state.seats = state.seats.map((seat) =>
+          String(seat.user?.userId || '') === String(userData.userId)
+            ? { ...seat, isMuted: false }
+            : seat,
+        );
+      }
 
       if (scopedPowers?.hasRoomImmunity || isGlobalManager) {
         state.bannedChatUsers = (state.bannedChatUsers || []).filter((id) => String(id) !== String(userData.userId));
@@ -1080,17 +1146,18 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         mutedUsers: state.mutedUsers,
       });
 
-      if (ownerSeatUpdated || refreshedMemberSeatIndex !== null) {
+      if (ownerSeatUpdated || refreshedMemberSeatIndex !== null || prunedSeats.length > 0) {
         const updatePayload = {
           roomId,
-          seatIndex: refreshedMemberSeatIndex ?? 0,
-          user: userData,
+          seatIndex: refreshedMemberSeatIndex ?? (prunedSeats[0]?.seatIndex ?? 0),
+          user: (ownerSeatUpdated || refreshedMemberSeatIndex !== null) ? userData : null,
           seats: state.seats,
         };
-        io.to(socketRoomChannel).emit("voice_room:seat_updated", updatePayload);
-        if (rawRoomId !== roomId) {
-          io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_updated", updatePayload);
-        }
+        io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:seat_updated", updatePayload);
+        prunedSeats.forEach(({ seatIndex, userId: prunedUid }) => {
+          io.to(`user:${prunedUid}`).emit("voice_room:moved_to_audience", { roomId, targetUserId: prunedUid, seatIndex });
+          io.to(`user:${prunedUid}`).emit("voice_room:force_mute", { roomId, targetUserId: prunedUid, isMuted: true });
+        });
       }
 
       // Broadcast user join to all sockets in the channel
@@ -1143,7 +1210,18 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
           const seatedRoomKey = `user_seated_room:${userData.userId}`;
           const previousSeatedRoom = await redis.get(seatedRoomKey);
-          if (previousSeatedRoom && previousSeatedRoom !== roomId && previousSeatedRoom !== previousOldRoomId) {
+          const currentRoomAliases = new Set([
+            roomId,
+            rawRoomId,
+            normalizedRawRoomId,
+            previousOldRoomId ? String(previousOldRoomId) : '',
+            String(roomDocument?._id || ''),
+            String(roomDocument?.channelName || ''),
+            String((roomDocument as any)?.customDisplayId || ''),
+            String((roomDocument as any)?.uniqueId || ''),
+            String((roomDocument as any)?.legacyId || ''),
+          ].filter(Boolean));
+          if (previousSeatedRoom && !currentRoomAliases.has(previousSeatedRoom)) {
             await withRoomSeatLock(previousSeatedRoom, async () => {
               const staleState = await getVoiceRoomState(previousSeatedRoom);
               if (staleState && Array.isArray(staleState.seats)) {
@@ -1427,7 +1505,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
       const seatIndex = Number(data?.seatIndex);
       if (!rawRoomId || isNaN(seatIndex) || seatIndex < 0) return;
-      const roomId = normalizeRoomId(rawRoomId);
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
 
       const userData =
         (socket as any).voiceUser ||
@@ -1496,7 +1574,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     try {
       const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
       if (!rawRoomId) return;
-      const roomId = normalizeRoomId(rawRoomId);
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
 
       const targetUserId = String((socket as any).voiceUser?.userId || user?.userId || "");
       const socketRoomChannel = `voice_room_channel:${roomId}`;
@@ -2278,7 +2356,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     const rawRoomId = String(incomingData?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
     const leavingUser = incomingData?.user || (socket as any).voiceUser || user;
     if (!rawRoomId) return;
-    const roomId = normalizeRoomId(rawRoomId);
+    const roomId = resolveSocketRoomId(socket, rawRoomId);
 
     const targetUserId = String(leavingUser?.userId || leavingUser?._id || leavingUser?.id || (socket as any).voiceUser?.userId || user?.userId || "");
     const targetName = String(leavingUser?.name || (socket as any).voiceUser?.name || user?.name || "User");
@@ -2306,6 +2384,9 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         // An older socket for this account must not remove a newer room
         // membership or its seat when it disconnects.
         return;
+      }
+      if (state.stealthSockets && targetUserId && state.stealthSockets[targetUserId]) {
+        delete state.stealthSockets[targetUserId];
       }
       if (!currentPresence && !state.seats.some((seat) =>
         String(seat.user?.userId || "") === targetUserId,
@@ -2353,7 +2434,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       if (!isExplicitLeave && userSeat) {
         // BUG #2 & BUG #4: App background / screen lock / momentary network drop grace period
         // Keep the user in their seat! Do NOT drop mic/seat immediately!
-        console.log(`[VoiceRoom] User ${targetName} (${targetUserId}) disconnected unexpectedly while on seat #${userSeat.seatIndex + 1}. Starting 45s grace timer...`);
+        console.log(`[VoiceRoom] User ${targetName} (${targetUserId}) disconnected unexpectedly while on seat #${userSeat.seatIndex + 1}. Starting 90s grace timer...`);
         const timerKey = `${roomId}:${targetUserId}`;
         if (disconnectGraceTimers.has(timerKey)) {
           clearTimeout(disconnectGraceTimers.get(timerKey)!);
@@ -2392,8 +2473,14 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
             if (targetUserId && currentState.onlineUsers?.[targetUserId]) {
               delete currentState.onlineUsers[targetUserId];
             }
+            if (targetUserId && currentState.stealthSockets?.[targetUserId]) {
+              delete currentState.stealthSockets[targetUserId];
+            }
             if (vacated.includes(0)) currentState.hostUser = null;
             await saveVoiceRoomState(currentState);
+            if (vacated.length > 0 && targetUserId) {
+              await redis.del(`user_seated_room:${targetUserId}`).catch(() => {});
+            }
             if (disconnectGraceTimers.get(timerKey) === timer) {
               disconnectGraceTimers.delete(timerKey);
             }
@@ -2405,11 +2492,20 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
                   user: null,
                   seats: currentState.seats,
                 };
-                io.to(socketRoomChannel).emit("voice_room:seat_updated", seatPayload);
-                if (rawRoomId !== roomId) {
-                  io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_updated", seatPayload);
-                }
+                io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:seat_updated", seatPayload);
               });
+              if (targetUserId) {
+                io.to(`user:${targetUserId}`).emit("voice_room:moved_to_audience", {
+                  roomId,
+                  targetUserId,
+                  seatIndex: vacated[0],
+                });
+                io.to(`user:${targetUserId}`).emit("voice_room:force_mute", {
+                  roomId,
+                  targetUserId,
+                  isMuted: true,
+                });
+              }
             }
             const uPayload = {
               roomId,

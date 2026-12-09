@@ -39,7 +39,7 @@ describe('Room Inactivity Timeout Rules (10 minutes)', () => {
     assert.strictEqual(res.reason, 'muted');
   });
 
-  it('flags seated unmuted user when silent for 10 minutes (when speech check enabled)', () => {
+  it('keeps seated unmuted user in the room even when silent', () => {
     const start = 30_000_000;
     assert.strictEqual(
       evaluateRoomInactivity({
@@ -61,8 +61,8 @@ describe('Room Inactivity Timeout Rules (10 minutes)', () => {
       lastSpokeAt: start + 60_000,
       supportsSpeechCheck: true,
     });
-    assert.strictEqual(res.shouldKick, true);
-    assert.strictEqual(res.reason, 'no_speech');
+    assert.strictEqual(res.shouldKick, false);
+    assert.strictEqual(res.reason, null);
   });
 
   it('skips speech check for legacy clients that do not report speech pings', () => {

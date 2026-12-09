@@ -818,8 +818,12 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
     if (!roomDocument) {
       return res.status(404).json({ success: false, message: 'Room not found.' });
     }
+    const resolvedChannelId = roomDocument?.channelName
+      ? normalizeRoomId(String(roomDocument.channelName))
+      : canonicalRoomId;
     const roomTargetCandidates = [
       roomId,
+      resolvedChannelId,
       String(roomDocument._id || ''),
       String(roomDocument.channelName || ''),
       String(roomDocument.ownerId || ''),
@@ -840,13 +844,13 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
       officialPowers?.canBypassRoomLock,
     );
     if (!canEnterLockedRoom(roomDocument, req.user, grant, officialPowers?.isGlobalRoomManager === true, canBypassLock)) return res.status(403).json({ success: false, code: 'ROOM_PIN_REQUIRED', message: 'Enter the room PIN before joining.' });
-    const roomState = await getVoiceRoomState(canonicalRoomId);
+    const roomState = await getVoiceRoomState(resolvedChannelId);
     const isPublisher = hasRoomVoicePublisherAccess({
       userId,
       numericUserId,
       roomOwnerId: String(roomDocument.ownerId || ''),
       roomChannelName: normalizeRoomId(roomDocument.channelName || ''),
-      requestedRoomId: canonicalRoomId,
+      requestedRoomId: resolvedChannelId,
       seats: roomState.seats,
     });
 
@@ -857,7 +861,7 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
     }
 
     const { AgoraTokenService } = await import('../services/agora/agoraToken.service');
-    const roomTokenData = await AgoraTokenService.generateRoomToken(canonicalRoomId, agoraUid, isPublisher);
+    const roomTokenData = await AgoraTokenService.generateRoomToken(resolvedChannelId, agoraUid, isPublisher);
 
     return res.status(200).json({
       success: true,
