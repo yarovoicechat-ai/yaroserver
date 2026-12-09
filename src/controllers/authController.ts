@@ -273,24 +273,17 @@ export const userRegister = async (req: AuthRequest, res: Response) => {
     const userId = requestedUserId ? Number(requestedUserId) : await generateUniqueId();
     const customMeethiId = req.body?.meethiId || req.body?.customId || String(userId);
 
-    const namePolicy = await getNamePolicy();
     const requestedName = String(req.body?.name || '').trim().slice(0, 20);
+    if (!requestedName) {
+      return sendResponse(res, 400, false, "Name is required to create your Yaro ID.");
+    }
+    const namePolicy = await getNamePolicy();
     let approvedName = '';
-    if (requestedName) {
-      const nameError = validateNameAgainstPolicy(requestedName, namePolicy);
-      if (!nameError) {
-        approvedName = requestedName;
-      } else {
-        approvedName = getDefaultNameForPolicy(requestedName, namePolicy);
-      }
-    }
-    if (!approvedName) {
-      for (let attempt = 0; attempt < 10 && !approvedName; attempt += 1) {
-        approvedName = getDefaultNameForPolicy(await generateRandomName(), namePolicy);
-      }
-    }
-    if (!approvedName) {
-      approvedName = `User${Math.floor(1000 + Math.random() * 9000)}`;
+    const nameError = validateNameAgainstPolicy(requestedName, namePolicy);
+    if (!nameError) {
+      approvedName = requestedName;
+    } else {
+      return sendResponse(res, 400, false, nameError);
     }
     const name = approvedName;
     const hashedPassword = await generateSecureHash(password);
@@ -772,14 +765,23 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
     }
 
     const namePolicy = await getNamePolicy();
+    const hasExplicitNameField = req.body?.name !== undefined;
     const requestedName = String(req.body?.name || '').trim().slice(0, 20);
+    if (hasExplicitNameField && !requestedName) {
+      return sendResponse(res, 400, false, "Name is required to create your Yaro ID.");
+    }
     const googleName = String(googleUserInfo.name || '').trim().slice(0, 20);
+    if (!requestedName && !googleName) {
+      return sendResponse(res, 400, false, "Name is required to create your Yaro ID.");
+    }
     let approvedGoogleName = '';
 
     if (requestedName) {
       const nameError = validateNameAgainstPolicy(requestedName, namePolicy);
       if (!nameError) {
         approvedGoogleName = requestedName;
+      } else {
+        return sendResponse(res, 400, false, nameError);
       }
     }
     if (!approvedGoogleName && googleName) {
@@ -791,12 +793,7 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
       }
     }
     if (!approvedGoogleName) {
-      for (let attempt = 0; attempt < 10 && !approvedGoogleName; attempt += 1) {
-        approvedGoogleName = getDefaultNameForPolicy(await generateRandomName(), namePolicy);
-      }
-    }
-    if (!approvedGoogleName) {
-      approvedGoogleName = `User${Math.floor(1000 + Math.random() * 9000)}`;
+      return sendResponse(res, 400, false, "Name is required to create your Yaro ID.");
     }
 
     const emailMatchList = buildEmailMatchConditions(normalizedEmail);

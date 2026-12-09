@@ -276,3 +276,55 @@ test('getUserById resolves newly created user by numeric ID or custom ID for adm
   assert.equal(resByNum.status, 200);
   assert.equal(resByNum.data.user.customDisplayId, 'VIP888');
 });
+
+test('userRegister and new Google signup require a non-empty name', async () => {
+  const docs = [];
+  class User {
+    constructor(data) { Object.assign(this, data); }
+    async save() { docs.push(this); return this; }
+    static findOne() {
+      return {
+        sort() { return this; },
+        select() { return this; },
+        lean() { return Promise.resolve(null); },
+        then(resolve, reject) { return Promise.resolve(null).then(resolve, reject); },
+      };
+    }
+  }
+  const auth = loadTs('controllers/authController.ts', {
+    '../models/user.model': { User },
+    '../utils/accountScope': scope,
+    '../utils/reponse': send,
+    '../utils/generator': { generateUniqueId: async () => 1000000998, generateToken: (id, kind) => `${kind}-${id}` },
+    '../utils/googleIdToken': {
+      verifyGoogleIdToken: async () => ({
+        getPayload: () => ({ email: 'noname@gmail.com', name: '', sub: 'sub-no-name', email_verified: true }),
+      }),
+      GoogleIdTokenVerificationError: class extends Error {},
+    },
+    '../utils/firebasePhoneVerification': { verifyFirebasePhoneToken: async () => ({ success: true }) },
+    '../utils/passwordHelper': { generateSecureHash: async () => 'hash' },
+    '../services/ban.service': { checkDeviceBanStatus: async () => ({ isBanned: false }), checkUserBanStatus: async () => ({ isBanned: false }) },
+    '../services/namePolicy.service': { getNamePolicy: async () => ({}), getDefaultNameForPolicy: (n) => n, validateNameAgainstPolicy: () => null },
+    '../services/deviceLimitService': { checkAndLockDeviceRegistration: async () => ({ allowed: true }) },
+    '../utils/logger': { Logger: async () => {} },
+    '../constants/user': { UserRole: { USER: 'user' }, Gender: {}, AuthType: {} },
+  });
+
+  const regRes = {};
+  await auth.userRegister(
+    { body: { phoneNumber: '+919876500001', password: 'Password@1', gender: 'male', age: 25, firebaseIdToken: 'fb-ok', name: '   ' } },
+    regRes
+  );
+  assert.equal(regRes.status, 400);
+  assert.match(regRes.message, /Name is required/i);
+
+  const googleRes = {};
+  await auth.userGoogleAuth(
+    { body: { googleIdToken: 'tok', userFrom: 'app', deviceId: 'dev', gender: 'female', age: 25, country: { name: 'India' }, name: '' } },
+    googleRes
+  );
+  assert.equal(googleRes.status, 400);
+  assert.match(googleRes.message, /Name is required/i);
+  assert.equal(docs.length, 0);
+});

@@ -36,6 +36,13 @@ export const validationResetPassword = [
 ];
 
 export const validationUserCreate = [
+  body("name")
+    .trim()
+    .notEmpty()
+    .withMessage("Name is required to create your Yaro ID")
+    .isLength({ max: 20 })
+    .withMessage("Name cannot exceed 20 characters"),
+
   body("phoneNumber")
     .notEmpty()
     .withMessage("Phone number is required")
