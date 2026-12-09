@@ -328,3 +328,25 @@ test('userRegister and new Google signup require a non-empty name', async () => 
   assert.match(googleRes.message, /Name is required/i);
   assert.equal(docs.length, 0);
 });
+
+test('isRoomIdAvailable allows 1-digit, 2-digit, and multi-digit custom room IDs up to 15 digits', async () => {
+  const roomGen = loadTs('utils/roomIdGenerator.ts', {
+    '../models/room.model': {
+      Room: {
+        findOne: () => ({ select: () => ({ lean: async () => null }) }),
+      },
+    },
+    '../models/counter.model': { Counter: {} },
+  });
+
+  assert.equal(roomGen.isValidCustomRoomId('7'), true);
+  assert.equal(roomGen.isValidCustomRoomId('12'), true);
+  assert.equal(roomGen.isValidCustomRoomId('123456789'), true);
+  assert.equal(roomGen.isValidCustomRoomId('abc'), false);
+  assert.equal(roomGen.isValidCustomRoomId(''), false);
+
+  for (const id of ['1', '42', '777', '123456789']) {
+    const res = await roomGen.isRoomIdAvailable(id);
+    assert.equal(res.available, true);
+  }
+});

@@ -188,6 +188,9 @@ router.get('/search', async (req: Request, res: Response) => {
     try {
         const queryStr = String(req.query.q || req.query.search || '').trim();
         const limitNum = Math.min(50, Math.max(1, parseInt(String(req.query.limit || 30), 10)));
+        const searchType = String(req.query.type || 'all').trim().toLowerCase();
+        const includeUsers = searchType !== 'room' && searchType !== 'rooms';
+        const includeRooms = searchType !== 'user' && searchType !== 'users';
 
         if (!queryStr) {
             return sendResponse(res, 200, true, 'Search query empty', {
@@ -214,14 +217,14 @@ router.get('/search', async (req: Request, res: Response) => {
             {
                 $expr: {
                     $regexMatch: {
-                        input: { $toString: "$userId" },
+                        input: { $toString: { $ifNull: ['$userId', ''] } },
                         regex: escaped,
-                        options: "i",
+                        options: 'i',
                     },
                 },
             },
         ];
-        if (!isNaN(Number(queryStr))) {
+        if (!isNaN(Number(queryStr)) && queryStr !== '') {
             orConditions.push({ userId: Number(queryStr) });
         }
 
@@ -240,13 +243,17 @@ router.get('/search', async (req: Request, res: Response) => {
         orConditions.push({ equippedCustomId: regex });
 
         const userFilter: any = {
-            isDeleted: false,
+            isDeleted: { $ne: true },
             isBlocked: { $ne: true },
             $or: orConditions,
         };
 
         const matchingUsers = await User.find(userFilter)
-            .select('userId meethiId customDisplayId equippedCustomId equippedVipId displayId uniqueId name userName image avatar gender level isOnline role isVerified isActive bio languages audioPrice videoPrice')
+            .select(
+                includeUsers
+                    ? 'userId meethiId customDisplayId equippedCustomId equippedVipId displayId uniqueId name userName image avatar gender level isOnline role isVerified isActive bio languages audioPrice videoPrice'
+                    : '_id'
+            )
             .sort({ isOnline: -1, role: 1, createdAt: -1 })
             .limit(limitNum)
             .lean();
@@ -254,78 +261,100 @@ router.get('/search', async (req: Request, res: Response) => {
         const usersList: any[] = [];
         const hostsList: any[] = [];
 
-        for (const u of matchingUsers) {
-            const effective = await IdentityResolverService.resolveEffectiveIdentity(u);
-            const formatted = {
-                ...u,
-                isHost: u.role === 'host',
-                displayId: effective?.displayId || String(u.userId),
-                isOfficial: effective?.isOfficial || false,
-                officialBadge: effective?.officialBadge || null,
-                uniqueIdBadge: effective?.uniqueIdBadge || null,
-                svipLevel: effective?.svipLevel || 0,
-                vipBadge: effective?.vipBadge || '',
-                equippedFrame: effective?.avatarFrame || u.equippedFrame || null,
-            };
-            if (u.role === 'host') {
-                hostsList.push(formatted);
+        if (includeUsers) {
+            for (const u of matchingUsers) {
+                const effective = await IdentityResolverService.resolveEffectiveIdentity(u);
+                const formatted = {
+                    ...u,
+                    isHost: u.role === 'host',
+                    displayId: effective?.displayId || String(u.userId),
+                    isOfficial: effective?.isOfficial || false,
+                    officialBadge: effective?.officialBadge || null,
+                    uniqueIdBadge: effective?.uniqueIdBadge || null,
+                    svipLevel: effective?.svipLevel || 0,
+                    vipBadge: effective?.vipBadge || '',
+                    equippedFrame: effective?.avatarFrame || u.equippedFrame || null,
+                };
+                if (u.role === 'host') {
+                    hostsList.push(formatted);
+                }
+                usersList.push(formatted);
             }
-            usersList.push(formatted);
         }
 
-        // Search active voice rooms
-        const matchingOwnerIds = matchingUsers.map(u => u._id);
-        const roomFilter: any = {
-            isActive: { $ne: false },
-            $or: [
-                { title: regex },
-                { channelName: regex },
-                { category: regex },
-                { about: regex },
-                ...(matchingOwnerIds.length ? [{ ownerId: { $in: matchingOwnerIds } }] : []),
-            ],
-        };
-
-        const { Room } = await import('../models/room.model');
-        const rawRooms = await Room.find(roomFilter)
-            .populate('ownerId', 'userId name image avatar gender meethiId')
-            .sort({ updatedAt: -1 })
-            .limit(limitNum)
-            .lean();
-
-        const redis = (await import('../configs/redisConfig')).default;
-        const redisKeys = rawRooms.map((r: any) => `voice_room:${r.channelName}`);
-        const redisStates = redisKeys.length > 0 ? await redis.mget(...redisKeys).catch(() => []) : [];
-
-        const roomsList = rawRooms.map((r: any, idx: number) => {
-            const owner = r.ownerId || {};
-            const hostId = String(owner.userId || owner.meethiId || owner._id || r.channelName);
-            let liveOnlineCount = 0;
-            const rawState = redisStates[idx];
-            if (rawState) {
-                try {
-                    const parsed = JSON.parse(rawState);
-                    if (parsed?.onlineUsers && typeof parsed.onlineUsers === 'object') {
-                        liveOnlineCount = Object.keys(parsed.onlineUsers).length;
-                    }
-                } catch (_) {}
-            }
-            return {
-                id: r.channelName,
-                roomId: r.channelName,
-                title: r.title,
-                about: r.about || '',
-                hostName: owner.name || 'Host',
-                hostId,
-                ownerId: owner._id,
-                coverImage: r.coverImage || owner.image || owner.avatar || '',
-                onlineCount: String(liveOnlineCount),
-                category: r.category || 'Chat 💬',
-                mode: r.mode || 'Public',
-                seatCount: r.seatCount || 8,
-                isActive: r.isActive,
+        let roomsList: any[] = [];
+        if (includeRooms) {
+            // Search active voice rooms
+            const matchingOwnerIds = matchingUsers.map(u => u._id);
+            const roomFilter: any = {
+                isActive: { $ne: false },
+                isArchived: { $ne: true },
+                $or: [
+                    { title: regex },
+                    { channelName: regex },
+                    { customDisplayId: regex },
+                    { uniqueId: regex },
+                    { legacyId: regex },
+                    { category: regex },
+                    { about: regex },
+                    ...(matchingOwnerIds.length ? [{ ownerId: { $in: matchingOwnerIds } }] : []),
+                ],
             };
-        });
+
+            const { Room } = await import('../models/room.model');
+            const rawRooms = await Room.find(roomFilter)
+                .populate('ownerId', 'userId name image avatar gender meethiId')
+                .sort({ updatedAt: -1 })
+                .limit(limitNum)
+                .lean();
+
+            const redis = (await import('../configs/redisConfig')).default;
+            const redisKeys = rawRooms.map((r: any) => `voice_room:${r.channelName}`);
+            const redisStates = redisKeys.length > 0 ? await redis.mget(...redisKeys).catch(() => []) : [];
+
+            roomsList = rawRooms
+                .map((r: any, idx: number) => {
+                    const owner = r.ownerId || {};
+                    const hostId = String(owner.userId || owner.meethiId || owner._id || r.channelName);
+                    let liveOnlineCount = 0;
+                    const rawState = redisStates[idx];
+                    if (rawState) {
+                        try {
+                            const parsed = JSON.parse(rawState);
+                            if (parsed?.onlineUsers && typeof parsed.onlineUsers === 'object') {
+                                liveOnlineCount = Object.keys(parsed.onlineUsers).length;
+                            }
+                        } catch (_) {}
+                    }
+                    const displayRoomId = r.customDisplayId || r.uniqueId || r.channelName;
+                    return {
+                        id: r.channelName,
+                        roomId: r.channelName,
+                        channelName: r.channelName,
+                        customDisplayId: r.customDisplayId || null,
+                        uniqueId: r.uniqueId || null,
+                        displayRoomId,
+                        title: r.title,
+                        about: r.about || '',
+                        hostName: owner.name || 'Host',
+                        hostId,
+                        ownerId: owner._id,
+                        coverImage: r.coverImage || owner.image || owner.avatar || '',
+                        onlineCount: String(liveOnlineCount),
+                        category: r.category || 'Chat 💬',
+                        mode: r.mode || 'Public',
+                        seatCount: r.seatCount || 8,
+                        isActive: r.isActive,
+                    };
+                })
+                .sort((a: any, b: any) => {
+                    const aExact = a.channelName === queryStr || a.customDisplayId === queryStr || a.uniqueId === queryStr;
+                    const bExact = b.channelName === queryStr || b.customDisplayId === queryStr || b.uniqueId === queryStr;
+                    if (aExact && !bExact) return -1;
+                    if (!aExact && bExact) return 1;
+                    return 0;
+                });
+        }
 
         return sendResponse(res, 200, true, 'Search results fetched successfully', {
             users: usersList,

@@ -6,25 +6,41 @@ export const MAX_ROOM_ID = 999999999;
 export const COUNTER_MODEL_NAME = 'room_id_sequence';
 
 /**
- * Validates whether a room ID is a valid 9-digit format.
+ * Validates whether a room ID is a valid 9-digit format (for standard sequential series).
  */
 export const isValid9DigitRoomId = (roomId: string): boolean => {
   return /^\d{9}$/.test(String(roomId || '').trim());
 };
 
 /**
+ * Validates whether a custom room ID contains 1 to 15 digits (any digit count: 1, 2, 9, etc.).
+ */
+export const isValidCustomRoomId = (roomId: string): boolean => {
+  return /^\d{1,15}$/.test(String(roomId || '').trim());
+};
+
+/**
  * Check if a Room ID is available for creation.
  */
-export const isRoomIdAvailable = async (roomId: string): Promise<{ available: boolean; reason?: string }> => {
+export const isRoomIdAvailable = async (
+  roomId: string,
+  options: { require9Digits?: boolean } = {}
+): Promise<{ available: boolean; reason?: string }> => {
   const cleanId = String(roomId || '').trim();
-  if (!isValid9DigitRoomId(cleanId)) {
-    return { available: false, reason: 'Room ID must contain exactly 9 digits.' };
+  if (options.require9Digits) {
+    if (!isValid9DigitRoomId(cleanId)) {
+      return { available: false, reason: 'Room ID must contain exactly 9 digits.' };
+    }
+  } else if (!isValidCustomRoomId(cleanId)) {
+    return { available: false, reason: 'Room ID must contain 1 to 15 numeric digits.' };
   }
 
   const existing = await Room.findOne({
     $or: [
       { channelName: cleanId },
       { legacyId: cleanId },
+      { customDisplayId: cleanId },
+      { uniqueId: cleanId },
     ],
   }).select('_id channelName').lean();
 

@@ -1179,6 +1179,8 @@ export const createMockUser = async (req: AuthRequest, res: Response) => {
             await Room.create({
                 title: `${newUser.name}'s Room`,
                 channelName: cleanRoomId,
+                customDisplayId: cleanRoomId,
+                uniqueId: cleanRoomId,
                 ownerId: newUser._id,
                 category: 'Chat 💬',
                 seatCount: 8,
