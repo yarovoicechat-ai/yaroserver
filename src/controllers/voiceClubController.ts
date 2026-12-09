@@ -369,7 +369,7 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
       }
       const hostId = String(owner.userId || owner.meethiId || owner._id || r.channelName);
       const canonicalRoomId = String(r.channelName);
-      const displayRoomId = canonicalRoomId;
+      const displayRoomId = String((r as any).customDisplayId || (r as any).uniqueId || canonicalRoomId).trim();
 
       let badgeUrl = String((r as any).badgeUrl || (r as any).badgeIconUrl || '').trim();
       if (/frame/i.test(badgeUrl)) badgeUrl = '';
@@ -409,10 +409,12 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
       }
 
       formattedRooms.push({
-        id: canonicalRoomId, // 9-digit canonical room ID
+        id: canonicalRoomId, // Canonical room channel ID
         roomId: canonicalRoomId,
-        uniqueId: (r as any).uniqueId || canonicalRoomId,
-        displayRoomId: canonicalRoomId,
+        channelName: canonicalRoomId,
+        customDisplayId: (r as any).customDisplayId || null,
+        uniqueId: (r as any).uniqueId || displayRoomId,
+        displayRoomId,
         legacyId: (r as any).legacyId || null,
         isCustomId: Boolean((r as any).isCustomId),
         badgeUrl: badgeUrl,
@@ -478,6 +480,7 @@ export const getMyVoiceRoom = async (req: any, res: Response) => {
     if (!user) return res.status(401).json({ success: false, message: 'Unauthorized' });
 
     const room = await Room.findOne({ ownerId: user.id || user._id, isArchived: { $ne: true } })
+      .sort({ isCustomId: -1, updatedAt: -1 })
       .select('+pinHash')
       .populate('ownerId', 'userId name image avatar gender meethiId country equippedFrame equippedFrameAsset uniqueId customDisplayId displayId storeInventory equippedCustomId')
       .lean();
@@ -492,7 +495,7 @@ export const getMyVoiceRoom = async (req: any, res: Response) => {
     const owner = (room.ownerId as any) || {};
     const hostId = String(owner.userId || owner.meethiId || owner._id || room.channelName);
     const canonicalRoomId = String(room.channelName);
-    const displayRoomId = canonicalRoomId;
+    const displayRoomId = String((room as any).customDisplayId || (room as any).uniqueId || canonicalRoomId).trim();
 
     let badgeUrl = String((room as any).badgeUrl || (room as any).badgeIconUrl || '').trim();
     if (/frame/i.test(badgeUrl)) badgeUrl = '';
@@ -530,8 +533,9 @@ export const getMyVoiceRoom = async (req: any, res: Response) => {
           id: canonicalRoomId,
           roomId: canonicalRoomId,
           channelName: canonicalRoomId,
-          uniqueId: (room as any).uniqueId || canonicalRoomId,
-          displayRoomId: canonicalRoomId,
+          customDisplayId: (room as any).customDisplayId || null,
+          uniqueId: (room as any).uniqueId || displayRoomId,
+          displayRoomId,
           legacyId: (room as any).legacyId || null,
           isCustomId: Boolean((room as any).isCustomId),
           badgeUrl: badgeUrl,
@@ -592,7 +596,7 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
 
     if (!room) {
       room = await Room.findOne({ ownerId: user.id || user._id, isArchived: { $ne: true } })
-        .sort({ updatedAt: -1 })
+        .sort({ isCustomId: -1, updatedAt: -1 })
         .select('+pinHash');
     }
 
@@ -704,10 +708,15 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
     }
 
     const hostId = String(user.userId || user.meethiId || user.id || user._id);
+    const customRoomDisplayId = String((room as any).customDisplayId || (room as any).uniqueId || room.channelName).trim();
     const formatted = {
       id: room.channelName,
       roomId: room.channelName,
       channelName: room.channelName,
+      customDisplayId: (room as any).customDisplayId || null,
+      uniqueId: (room as any).uniqueId || customRoomDisplayId,
+      displayRoomId: customRoomDisplayId,
+      isCustomId: Boolean((room as any).isCustomId),
       title: room.title,
       about: (room as any).about || '',
       hostName: user.name || 'You',
@@ -769,6 +778,10 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
     const roomLookup: any[] = [
       { channelName: roomId },
       { channelName: canonicalRoomId },
+      { customDisplayId: roomId },
+      { customDisplayId: canonicalRoomId },
+      { uniqueId: roomId },
+      { uniqueId: canonicalRoomId },
       { legacyId: roomId },
       { legacyId: canonicalRoomId },
     ];

@@ -401,18 +401,31 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
         if (needsRoomMetadata || !parsed.displayRoomId) {
           try {
             const mRoom: any = await Room.findOne({
-              $or: [{ channelName: canonicalId }, { channelName: String(roomId) }],
+              $or: [
+                { channelName: canonicalId },
+                { channelName: String(roomId) },
+                { customDisplayId: canonicalId },
+                { customDisplayId: String(roomId) },
+                { uniqueId: canonicalId },
+                { uniqueId: String(roomId) },
+              ],
             })
-              .select("coverImage about title isLocked mode +pinHash ownerId uniqueId customDisplayId badgeUrl badgeIconUrl uniqueIdBadge")
+              .select("coverImage about title isLocked mode +pinHash ownerId uniqueId customDisplayId isCustomId badgeUrl badgeIconUrl uniqueIdBadge")
               .populate("ownerId", "userId uniqueId customDisplayId displayId storeInventory equippedCustomId")
               .lean();
             if (parsed.coverImage === undefined) parsed.coverImage = mRoom?.coverImage || "";
             if (parsed.about === undefined) parsed.about = mRoom?.about || "";
             if (!parsed.title && mRoom?.title) parsed.title = mRoom.title;
+            const roomCustomDisplay = String(mRoom?.customDisplayId || mRoom?.uniqueId || "").trim();
             const ownerDoc = mRoom?.ownerId as any;
-            const resolvedUnique = String(ownerDoc?.uniqueId || ownerDoc?.customDisplayId || ownerDoc?.displayId || mRoom?.uniqueId || "").trim();
-            if (!parsed.uniqueId && resolvedUnique) parsed.uniqueId = resolvedUnique;
-            if (!parsed.displayRoomId) parsed.displayRoomId = resolvedUnique || canonicalId;
+            const resolvedUnique = roomCustomDisplay || String(ownerDoc?.uniqueId || ownerDoc?.customDisplayId || ownerDoc?.displayId || "").trim();
+            if (roomCustomDisplay) {
+              parsed.uniqueId = roomCustomDisplay;
+              parsed.displayRoomId = roomCustomDisplay;
+            } else {
+              if (!parsed.uniqueId && resolvedUnique) parsed.uniqueId = resolvedUnique;
+              if (!parsed.displayRoomId) parsed.displayRoomId = resolvedUnique || canonicalId;
+            }
 
             let resolvedBadgeUrl = String(mRoom?.badgeUrl || mRoom?.badgeIconUrl || "").trim();
             if (/frame/i.test(resolvedBadgeUrl)) resolvedBadgeUrl = "";
@@ -478,9 +491,16 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
   let persistedRoom: any = null;
   try {
     persistedRoom = await Room.findOne({
-      $or: [{ channelName: canonicalId }, { channelName: String(roomId) }],
+      $or: [
+        { channelName: canonicalId },
+        { channelName: String(roomId) },
+        { customDisplayId: canonicalId },
+        { customDisplayId: String(roomId) },
+        { uniqueId: canonicalId },
+        { uniqueId: String(roomId) },
+      ],
     })
-      .select("seatCount title channelName coverImage about themeId themeAsset seatSkinId seatSkinAsset showSeatCharm isLocked mode +pinHash ownerId")
+      .select("seatCount title channelName uniqueId customDisplayId isCustomId coverImage about themeId themeAsset seatSkinId seatSkinAsset showSeatCharm isLocked mode +pinHash ownerId")
       .populate("ownerId", "userId uniqueId customDisplayId displayId")
       .lean();
   } catch (err) {
@@ -488,7 +508,8 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
   }
 
   const ownerDoc = persistedRoom?.ownerId as any;
-  const initialUniqueId = String(
+  const roomCustomDisplay = String(persistedRoom?.customDisplayId || persistedRoom?.uniqueId || "").trim();
+  const initialUniqueId = roomCustomDisplay || String(
     ownerDoc?.uniqueId ||
     ownerDoc?.customDisplayId ||
     ownerDoc?.displayId ||
@@ -694,11 +715,15 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
             { channelName: rawRoomId },
             { channelName: String(roomId) },
             { channelName: String(rawRoomId) },
+            { customDisplayId: roomId },
+            { customDisplayId: rawRoomId },
+            { uniqueId: roomId },
+            { uniqueId: rawRoomId },
             ...(Types.ObjectId.isValid(rawRoomId) ? [{ _id: rawRoomId }] : []),
             ...(Types.ObjectId.isValid(roomId) ? [{ _id: roomId }] : []),
           ],
         })
-          .select("ownerId channelName isLocked isBanned banReason +pinHash")
+          .select("ownerId channelName customDisplayId uniqueId isLocked isBanned banReason +pinHash")
           .lean(),
         getCanonicalRoomUser(user, data?.user),
       ]);

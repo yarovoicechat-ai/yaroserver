@@ -5,7 +5,7 @@ import { User } from '../models/user.model';
 import { AuditLog } from '../models/auditLog.model';
 import { AuthRequest } from '../middlewares/authorize.middleware';
 import sendResponse from '../utils/reponse';
-import { isRoomIdAvailable, isValid9DigitRoomId } from '../utils/roomIdGenerator';
+import { isRoomIdAvailable, isValidCustomRoomId } from '../utils/roomIdGenerator';
 
 /**
  * Owner-only: Check if a 9-digit custom Room ID is available.
@@ -55,8 +55,8 @@ export const createCustomRoom = async (req: AuthRequest, res: Response) => {
     } = req.body || {};
 
     const cleanRoomId = String(customRoomId || '').trim();
-    if (!isValid9DigitRoomId(cleanRoomId)) {
-      return sendResponse(res, 400, false, 'Validation Error: Custom Room ID must contain exactly 9 digits.');
+    if (!isValidCustomRoomId(cleanRoomId)) {
+      return sendResponse(res, 400, false, 'Validation Error: Custom Room ID must contain 1 to 15 numeric digits.');
     }
 
     const availability = await isRoomIdAvailable(cleanRoomId);
@@ -83,6 +83,8 @@ export const createCustomRoom = async (req: AuthRequest, res: Response) => {
     const room = await Room.create({
       title: String(title || 'Custom VIP Voice Room').trim(),
       channelName: cleanRoomId,
+      customDisplayId: cleanRoomId,
+      uniqueId: cleanRoomId,
       ownerId: targetOwnerId,
       category,
       seatCount: Number(seatCount) || 8,

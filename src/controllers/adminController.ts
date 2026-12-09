@@ -831,47 +831,72 @@ export const updateCustomRoomIdByOwner = async (req: AuthRequest, res: Response)
     if (!customRoomId || !String(customRoomId).trim()) return sendResponse(res, 400, false, 'Custom Room ID is required');
 
     const cleanCustomId = String(customRoomId).trim();
+    const { isValidCustomRoomId } = await import('../utils/roomIdGenerator');
+    if (!isValidCustomRoomId(cleanCustomId)) {
+      return sendResponse(res, 400, false, 'Custom Room ID must contain 1 to 15 numeric digits.');
+    }
+
+    let room = await Room.findOne({
+      $or: [
+        { channelName: String(roomId) },
+        { customDisplayId: String(roomId) },
+        { uniqueId: String(roomId) },
+        ...(mongoose.Types.ObjectId.isValid(roomId) ? [{ _id: roomId }] : []),
+      ],
+    });
+
+    if (!room && !isNaN(Number(roomId))) {
+      const targetUser = await User.findOne({ userId: Number(roomId) }).select('_id').lean();
+      if (targetUser) {
+        room = await Room.findOne({ ownerId: targetUser._id, isArchived: { $ne: true } }).sort({ updatedAt: -1 });
+      }
+    }
+
+    if (!room) return sendResponse(res, 404, false, 'Room not found');
+
     const existing = await Room.findOne({
+      _id: { $ne: room._id },
       $or: [
         { channelName: cleanCustomId },
         { customDisplayId: cleanCustomId },
         { uniqueId: cleanCustomId },
+        { legacyId: cleanCustomId },
       ],
-      channelName: { $ne: String(roomId) },
     });
 
     if (existing) {
       return sendResponse(res, 409, false, `Custom Room ID '${cleanCustomId}' is already in use by room '${existing.title}'.`);
     }
 
-    const room = await Room.findOne({
-      $or: [
-        { channelName: String(roomId) },
-        ...(mongoose.Types.ObjectId.isValid(roomId) ? [{ _id: roomId }] : []),
-      ],
-    });
-
-    if (!room) return sendResponse(res, 404, false, 'Room not found');
-
+    const oldChannel = String(room.channelName || '');
+    room.legacyId = room.legacyId || oldChannel;
+    room.channelName = cleanCustomId;
     room.customDisplayId = cleanCustomId;
     room.uniqueId = cleanCustomId;
+    room.isCustomId = true;
     await room.save();
 
     try {
       const key = `voice_room:${cleanCustomId}`;
-      const origKey = `voice_room:${room.channelName}`;
+      const origKey = `voice_room:${oldChannel}`;
       const raw = await redis.get(origKey);
       if (raw) {
         const state = JSON.parse(raw);
+        state.roomId = cleanCustomId;
         state.uniqueId = cleanCustomId;
         state.displayRoomId = cleanCustomId;
-        await redis.set(origKey, JSON.stringify(state), 'EX', 86400);
+        await redis.set(key, JSON.stringify(state), 'EX', 86400);
+        if (origKey !== key) {
+          await redis.set(origKey, JSON.stringify(state), 'EX', 86400);
+        }
       }
     } catch (_) {}
 
     return sendResponse(res, 200, true, `Custom Room ID '${cleanCustomId}' assigned successfully to room '${room.title}'.`, {
       channelName: room.channelName,
       customDisplayId: room.customDisplayId,
+      uniqueId: room.uniqueId,
+      displayRoomId: room.customDisplayId,
       title: room.title,
     });
   } catch (error: any) {
