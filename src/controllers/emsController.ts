@@ -51,6 +51,7 @@ import {
   normalizeRoleKey
 } from '../utils/emsApprovalRules';
 import { isYaroIdMandatoryRole, applyInAppRoleOption } from '../utils/appRoleService';
+import { findRegisteredYaroUser, grantRoleApprovalRewardsForRequest } from '../utils/roleApprovalRewards';
 
 const canManagePermissionTarget = async (
   actor: NonNullable<AuthRequest['user']>,
@@ -596,24 +597,32 @@ export const createRequest = async (req: AuthRequest, res: Response) => {
     else if (rt.includes('agency')) detectedRole = 'agency';
     else if (rt.includes('host')) detectedRole = 'host';
 
-    // Mandatory Yaro ID validation for BD, BD Leader, Agency, and Host
+    // Mandatory Yaro ID validation across ALL role forms & request submissions
     let linkedUser: any = null;
     if (isYaroIdMandatoryRole(detectedRole)) {
-      const rawYaroId = data.yaroId || data.userId || data.meethiChatId || data.meethiId;
-      if (!rawYaroId || String(rawYaroId).trim() === '') {
-        return sendResponse(res, 400, false, `Yaro User ID is mandatory for ${requestType} registration.`);
+      const candidateIds = [
+        data.yaroId,
+        data.userId,
+        data.meethiChatId,
+        data.mithiChatId,
+        data.meethiLiveId,
+        data.meethiId,
+      ]
+        .map((v) => String(v || '').trim())
+        .filter((v) => v && !/^APP-/i.test(v) && !/^MC_CS_/i.test(v));
+
+      const rawYaroId = candidateIds[0] || '';
+      if (!rawYaroId) {
+        return sendResponse(res, 400, false, `Yaro User ID is mandatory for ${requestType} registration. Please enter and verify your Yaro ID.`);
       }
-      const parsedUserId = Number(rawYaroId);
-      const userFilter: any[] = [{ meethiId: String(rawYaroId).trim() }];
-      if (!isNaN(parsedUserId)) {
-        userFilter.push({ userId: parsedUserId });
-      }
-      linkedUser = await User.findOne({ $or: userFilter });
+      linkedUser = await findRegisteredYaroUser(rawYaroId);
       if (!linkedUser) {
-        return sendResponse(res, 404, false, `Yaro User ID "${rawYaroId}" does not exist. Please provide a valid registered Yaro ID.`);
+        return sendResponse(res, 404, false, `Yaro User ID "${rawYaroId}" does not exist. Please check and enter a valid registered Yaro ID.`);
       }
       data.yaroId = String(linkedUser.userId);
       data.userId = linkedUser.userId;
+      data.meethiChatId = String(linkedUser.userId);
+      data.yaroAccountName = linkedUser.name || '';
     }
 
     // Resolve workflow config
@@ -2457,6 +2466,19 @@ export const finalizeUserApproval = async (
   // Apply in-app role options / portal privileges if enabled
   const enableAppAccess = options?.enableAppAccess !== false;
   await applyInAppRoleOption(newUser, targetRole, { enableAppAccess });
+
+  // Automatically grant & auto-equip a 7-day Role Frame + 7-day Role Tag on the applicant's Yaro ID account
+  try {
+    await grantRoleApprovalRewardsForRequest({
+      requestObj,
+      newUser,
+      targetRole,
+      approvedBy: finalApprover,
+      durationDays: 7,
+    });
+  } catch (rewardErr) {
+    console.warn('[finalizeUserApproval] Role reward grant notice:', (rewardErr as any)?.message || rewardErr);
+  }
 
   // Update request with generated user data
   requestObj.userId = newUser.userId;

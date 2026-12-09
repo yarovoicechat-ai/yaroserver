@@ -37,6 +37,28 @@ export class EmojiService {
           }
           console.log(`[EmojiService] Migrated ${oldEntries.length} emoji gifUrls to anim_emoji format.`);
         }
+        // Ensure any newly introduced default emojis (such as Unique dice emojis) exist
+        const existingCodes = new Set(
+          (await Emoji.find({}, 'code').lean()).map((e: any) => String(e.code || '').toLowerCase())
+        );
+        for (const item of INITIAL_EMOJIS) {
+          if (!existingCodes.has(String(item.code || '').toLowerCase())) {
+            await Emoji.findOneAndUpdate(
+              { code: item.code },
+              {
+                code: item.code,
+                name: item.name,
+                category: item.category,
+                icon: item.icon,
+                pngUrl: item.pngUrl,
+                gifUrl: item.gifUrl,
+                sortOrder: item.sortOrder,
+                isActive: item.isActive,
+              },
+              { upsert: true, new: true }
+            );
+          }
+        }
       }
     } catch (err: any) {
       console.warn('[EmojiService] Auto-seed notice:', err?.message || err);

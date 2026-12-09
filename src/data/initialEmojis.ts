@@ -419,5 +419,25 @@ export const INITIAL_EMOJIS: IEmojiSeed[] = [
     "gifUrl": "/api/emoji-assets/anim_emoji_big_shock.gif",
     "sortOrder": 41,
     "isActive": true
+  },
+  {
+    "code": "ludo_dice",
+    "name": "Ludo Dice",
+    "category": "Unique",
+    "icon": "/api/emoji-assets/emoji_ludo_dice.png",
+    "pngUrl": "/api/emoji-assets/emoji_ludo_dice.png",
+    "gifUrl": "/api/emoji-assets/anim_emoji_ludo_dice.gif",
+    "sortOrder": 42,
+    "isActive": true
+  },
+  {
+    "code": "hand_dice",
+    "name": "Hand Dice",
+    "category": "Unique",
+    "icon": "/api/emoji-assets/emoji_hand_dice.png",
+    "pngUrl": "/api/emoji-assets/emoji_hand_dice.png",
+    "gifUrl": "/api/emoji-assets/anim_emoji_hand_dice.gif",
+    "sortOrder": 43,
+    "isActive": true
   }
 ];

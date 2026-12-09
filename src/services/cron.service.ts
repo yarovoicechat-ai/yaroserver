@@ -36,6 +36,12 @@ export const startStaleHostCleanupJob = () => {
             if (unlockedRooms > 0) {
                 console.log(`🔓 [ROOM_LOCK_SWEEP] Auto-unlocked ${unlockedRooms} room(s) whose Room Lock pass expired.`);
             }
+
+            const { sweepExpiredRoleCosmetics } = await import('../utils/roleApprovalRewards');
+            const expiredCosmetics = await sweepExpiredRoleCosmetics();
+            if (expiredCosmetics > 0) {
+                console.log(`🧹 [ROLE_COSMETIC_SWEEP] Cleared ${expiredCosmetics} expired role Frame/Tag grant(s).`);
+            }
         } catch (error) {
             console.error('Stale Host Cleanup Error:', error);
         }

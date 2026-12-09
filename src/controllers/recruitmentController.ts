@@ -13,6 +13,7 @@ import { HierarchyScopeService } from '../utils/hierarchyScope';
 import { firstPlayableVoiceUrl } from '../utils/voiceMedia';
 import { ROLE_APPROVAL_CONFIG, normalizeRoleKey, canActOnRequest, isActorInRequestBranch } from '../utils/emsApprovalRules';
 import { isYaroIdMandatoryRole, applyInAppRoleOption } from '../utils/appRoleService';
+import { findRegisteredYaroUser, grantRoleApprovalRewards } from '../utils/roleApprovalRewards';
 
 const RECRUITMENT_ROLE_RANK: Record<string, number> = {
     owner: 0,
@@ -64,6 +65,38 @@ const generateApplicationId = (role: string): string => {
     const prefix = rolePrefixes[role] || 'APP';
     const randNum = Math.floor(10000 + Math.random() * 90000);
     return `APP-${prefix}-${randNum}`;
+};
+
+export const verifyYaroId = async (req: Request, res: Response) => {
+    try {
+        const rawYaroId = String(req.query.yaroId || req.query.id || req.params.yaroId || '').trim();
+        if (!rawYaroId) {
+            return sendResponse(res, 400, false, 'Yaro ID is required.');
+        }
+
+        const user = await findRegisteredYaroUser(rawYaroId);
+        if (!user) {
+            return sendResponse(res, 404, false, `No active registered Yaro account found for Yaro ID "${rawYaroId}".`);
+        }
+
+        if (user.isBlocked) {
+            return sendResponse(res, 403, false, `Yaro ID "${rawYaroId}" is currently blocked and cannot be linked.`);
+        }
+
+        return sendResponse(res, 200, true, 'Yaro ID verified successfully', {
+            verified: true,
+            yaroId: String(user.userId),
+            userId: user.userId,
+            name: user.name || 'Yaro User',
+            userName: user.userName || '',
+            image: user.image || user.avatar || '',
+            role: user.role || 'user',
+            meethiId: user.meethiId || '',
+        });
+    } catch (error: any) {
+        await Logger('verifyYaroId', error);
+        return sendResponse(res, 500, false, 'Error verifying Yaro ID');
+    }
 };
 
 // 1. Verify Referral Code Endpoint
@@ -187,44 +220,34 @@ export const submitApplication = async (req: Request, res: Response) => {
             return sendResponse(res, 400, false, `An active application for ${role.toUpperCase()} already exists with this email.`);
         }
 
-        // MANDATORY: Yaro ID is mandatory for BD, BD Leader, Agency, and Host applications
+        // MANDATORY: Yaro ID is mandatory for ALL recruitment applications
         const normRole = (role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         const isYaroMandatory = isYaroIdMandatoryRole(normRole);
-        const rawYaroId = (body.yaroId || body.userId || body.meethiChatId || body.mithiChatId || roleSpecificFields.yaroId || roleSpecificFields.userId || roleSpecificFields.meethiChatId || roleSpecificFields.meethiLiveId || '').toString().trim();
+        const rawYaroId = (
+            body.yaroId ||
+            body.userId ||
+            body.meethiChatId ||
+            body.mithiChatId ||
+            body.meethiLiveId ||
+            roleSpecificFields.yaroId ||
+            roleSpecificFields.userId ||
+            roleSpecificFields.meethiChatId ||
+            roleSpecificFields.meethiLiveId ||
+            ''
+        ).toString().trim();
 
         let linkedUser: any = null;
         if (isYaroMandatory) {
             if (!rawYaroId) {
-                return sendResponse(res, 400, false, `Yaro ID is mandatory for ${role.toUpperCase()} application. Please enter your registered Yaro User ID.`);
+                return sendResponse(res, 400, false, `Yaro ID is mandatory for ${role.toUpperCase()} application. Please enter and verify your registered Yaro ID.`);
             }
 
-            const yaroNum = Number(rawYaroId);
-            linkedUser = await User.findOne({
-                $or: [
-                    { userId: !isNaN(yaroNum) ? yaroNum : -1 },
-                    { meethiId: rawYaroId },
-                    { employeeCode: rawYaroId },
-                    { specialCode: rawYaroId },
-                ],
-                isDeleted: { $ne: true }
-            });
-
-            if (!linkedUser && rawYaroId.length === 24) {
-                linkedUser = await User.findById(rawYaroId);
-            }
-
+            linkedUser = await findRegisteredYaroUser(rawYaroId);
             if (!linkedUser) {
-                return sendResponse(res, 400, false, `Invalid Yaro ID: No active account found for Yaro ID "${rawYaroId}". Please provide a valid registered Yaro User ID.`);
+                return sendResponse(res, 400, false, `Invalid Yaro ID: No active account found for Yaro ID "${rawYaroId}". Please check & verify your Yaro ID before submitting.`);
             }
         } else if (rawYaroId) {
-            const yaroNum = Number(rawYaroId);
-            linkedUser = await User.findOne({
-                $or: [
-                    { userId: !isNaN(yaroNum) ? yaroNum : -1 },
-                    { meethiId: rawYaroId },
-                ],
-                isDeleted: { $ne: true }
-            });
+            linkedUser = await findRegisteredYaroUser(rawYaroId);
         }
 
         // MANDATORY: Referral code is required for all role applications
@@ -434,19 +457,25 @@ export const submitApplication = async (req: Request, res: Response) => {
                     referralRole: referrerData?.referrerRole || '',
                     generatedUserId: linkedUser ? linkedUser.userId : (rawYaroId && !isNaN(Number(rawYaroId)) ? Number(rawYaroId) : undefined),
                     data: {
+                        ...roleSpecificFields,
                         recruitmentAppId: String(newApplication._id),
+                        applicationId,
                         name: applicantName,
                         email: applicantEmail.toLowerCase(),
                         phoneNumber: applicantPhone,
                         mobile: applicantPhone,
                         password: generatedPassword,
-                        gender: gender || 'other',
-                        country: country || 'India',
-                        city: city || '',
-                        address: address || '',
-                        experience: experienceYears || '',
+                        gender: gender || roleSpecificFields.gender || 'other',
+                        age: body.age ?? roleSpecificFields.age,
+                        country: country || roleSpecificFields.country || 'India',
+                        state: body.state || roleSpecificFields.state || '',
+                        district: body.district || roleSpecificFields.district || '',
+                        city: city || roleSpecificFields.city || '',
+                        address: address || roleSpecificFields.address || roleSpecificFields.fullAddress || '',
+                        experience: experienceYears || roleSpecificFields.experience || '',
                         yaroId: linkedUser ? String(linkedUser.userId) : (rawYaroId || undefined),
                         userId: linkedUser ? linkedUser.userId : (rawYaroId && !isNaN(Number(rawYaroId)) ? Number(rawYaroId) : undefined),
+                        yaroAccountName: linkedUser?.name || undefined,
                         referralCode: referrerData?.code || referralCode || '',
                         invitedBy: referrerData?.referrerName || (referralCode ? `Referral Code: ${referralCode}` : 'Direct Recruitment Portal'),
                         parentOperator: seniorOperatorId ? String(seniorOperatorId) : (referrerData?.code || ''),
@@ -459,18 +488,25 @@ export const submitApplication = async (req: Request, res: Response) => {
                         bdId: seniorBdId ? String(seniorBdId) : undefined,
                         agencyId: seniorAgencyId ? String(seniorAgencyId) : undefined,
                         hierarchyPath: seniorHierarchyPath,
-                        mithiChatId: applicationId,
-                        meethiChatId: applicationId,
-                        resume: resumeDoc?.url || '',
-                        adharFront: adharFrontDoc?.url || '',
-                        adharBack: adharBackDoc?.url || '',
-                        pan: panDoc?.url || '',
+                        mithiChatId: linkedUser ? String(linkedUser.userId) : (rawYaroId || applicationId),
+                        meethiChatId: linkedUser ? String(linkedUser.userId) : (rawYaroId || applicationId),
+                        resume: resumeDoc?.url || roleSpecificFields.resumePdfUrl || roleSpecificFields.resumeUrl || '',
+                        adharFront: adharFrontDoc?.url || roleSpecificFields.adharFrontUrl || '',
+                        adharBack: adharBackDoc?.url || roleSpecificFields.adharBackUrl || '',
+                        pan: panDoc?.url || roleSpecificFields.panCardUrl || roleSpecificFields.panCopyUrl || '',
+                        selfieWithIdCard:
+                            body.selfieWithIdCard ||
+                            body.selfieWithIdCardUrl ||
+                            body.selfieUrl ||
+                            roleSpecificFields.selfieWithIdCard ||
+                            roleSpecificFields.selfieWithIdCardUrl ||
+                            roleSpecificFields.selfieUrl ||
+                            '',
                         audio: voiceUrl,
                         voiceAudioUrl: voiceUrl,
                         voice: voiceUrl,
                         documents: parsedDocs,
                         specialCode: roleSpecificFields.specialCode || roleSpecificFields.adminCode || roleSpecificFields.superAdminCode || roleSpecificFields.operatorCode || '',
-                        ...roleSpecificFields,
                         hiringScope
                     },
                     status: RequestStatus.PENDING,
@@ -716,21 +752,17 @@ export const updateApplicationStatus = async (req: Request, res: Response) => {
                 ? Boolean(req.body.enableAppAccess)
                 : (req.body.grantAppOption !== undefined ? Boolean(req.body.grantAppOption) : true);
 
+            let yaroAppTargetUser: any = null;
             try {
                 const targetYaroId = application.applicant?.yaroId || application.applicant?.userId || (application.roleData as any)?.yaroId || (application.roleData as any)?.userId;
-                const userQuery: any[] = [];
-                if (targetYaroId && !isNaN(Number(targetYaroId))) {
-                    userQuery.push({ userId: Number(targetYaroId) });
-                    userQuery.push({ meethiId: String(targetYaroId) });
+                if (targetYaroId) {
+                    yaroAppTargetUser = await findRegisteredYaroUser(targetYaroId);
                 }
-                if (application.applicant?.email) {
-                    userQuery.push({ email: application.applicant.email.toLowerCase() });
+                if (!yaroAppTargetUser && application.applicant?.email) {
+                    yaroAppTargetUser = await User.findOne({ email: application.applicant.email.toLowerCase(), isDeleted: { $ne: true } });
                 }
-                if (userQuery.length > 0) {
-                    const targetUser = await User.findOne({ $or: userQuery });
-                    if (targetUser) {
-                        await applyInAppRoleOption(targetUser, application.role, { enableAppAccess: shouldEnableAppAccess });
-                    }
+                if (yaroAppTargetUser) {
+                    await applyInAppRoleOption(yaroAppTargetUser, application.role, { enableAppAccess: shouldEnableAppAccess });
                 }
             } catch (roleOptErr) {
                 await Logger('updateApplicationStatusRoleOptionError', roleOptErr);
@@ -743,6 +775,18 @@ export const updateApplicationStatus = async (req: Request, res: Response) => {
                 return sendResponse(res, 500, false, result.message || 'Account provisioning failed. Please retry.');
             }
             generatedCredentials = result.generatedCredentials;
+
+            try {
+                const rewardTarget = yaroAppTargetUser || result.user;
+                if (rewardTarget) {
+                    await grantRoleApprovalRewards(rewardTarget, application.role, {
+                        durationDays: 7,
+                        approvedBy: currentUser,
+                    });
+                }
+            } catch (rewardErr) {
+                await Logger('updateApplicationStatusRewardError', rewardErr);
+            }
         }
 
         if (['approved', 'rejected', 'cancelled'].includes(status)) await RequestModel.updateMany({ $or: [{ 'data.recruitmentAppId': String(application._id) }, { 'data.mithiChatId': application.applicationId }] }, { $set: { status } });

@@ -1,6 +1,7 @@
 import express from 'express';
 import {
     verifyReferralCode,
+    verifyYaroId,
     submitApplication,
     getAdminApplications,
     getApplicationById,
@@ -25,6 +26,8 @@ router.post('/admin/config', verifyToken, requireRoles('owner', 'operator', 'sup
 // Public Recruitment Endpoints
 router.get('/verify-referral', verifyReferralCode);
 router.get('/verify-referral/:code', verifyReferralCode);
+router.get('/verify-yaro-id', verifyYaroId);
+router.get('/verify-yaro-id/:yaroId', verifyYaroId);
 
 // Dynamic Role Submission Endpoints
 router.post('/agency', (req, res) => { (req.params as any).role = 'agency'; submitApplication(req, res); });

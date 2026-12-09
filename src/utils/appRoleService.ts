@@ -2,11 +2,28 @@ import { User } from '../models/user.model';
 import Host from '../models/host.model';
 import { Logger } from './logger';
 
-export const MANDATORY_YARO_ID_ROLES = ['bd', 'bdleader', 'bd-leader', 'agency', 'host'];
+export const MANDATORY_YARO_ID_ROLES = [
+  'owner',
+  'operator',
+  'countrymanager',
+  'statemanager',
+  'superadmin',
+  'admin',
+  'bdleader',
+  'bd-leader',
+  'bd',
+  'agency',
+  'host',
+  'coinseller',
+  'seller',
+  'customersupport',
+  'customerservice',
+  'teamleader',
+];
 
 export const isYaroIdMandatoryRole = (role: string): boolean => {
   const norm = String(role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  return ['bd', 'bdleader', 'agency', 'host'].includes(norm);
+  return norm.length > 0;
 };
 
 export interface ApplyAppOptionOptions {

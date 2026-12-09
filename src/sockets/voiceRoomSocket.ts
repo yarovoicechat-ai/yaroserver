@@ -2199,6 +2199,31 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const roomId = normalizeRoomId(rawRoomId);
 
       const socketRoomChannel = `voice_room_channel:${roomId}`;
+      const emojiCode = String(data.emojiData?.code || data.emoji || '').trim().toLowerCase();
+      let diceValue: number | undefined;
+      let handResult: 'rock' | 'paper' | 'scissors' | undefined;
+
+      if (emojiCode === 'ludo_dice') {
+        const candidate = Number(data.emojiData?.diceValue ?? (data as any).diceValue);
+        diceValue = Number.isInteger(candidate) && candidate >= 1 && candidate <= 6
+          ? candidate
+          : Math.floor(Math.random() * 6) + 1;
+      } else if (emojiCode === 'hand_dice') {
+        const candidate = String(data.emojiData?.handResult ?? (data as any).handResult ?? '').trim().toLowerCase();
+        handResult = ['rock', 'paper', 'scissors'].includes(candidate)
+          ? (candidate as 'rock' | 'paper' | 'scissors')
+          : (['rock', 'paper', 'scissors'][Math.floor(Math.random() * 3)] as 'rock' | 'paper' | 'scissors');
+      }
+
+      const mergedEmojiData =
+        data.emojiData || diceValue !== undefined || handResult !== undefined
+          ? {
+              ...(data.emojiData || {}),
+              ...(diceValue !== undefined ? { diceValue } : {}),
+              ...(handResult !== undefined ? { handResult } : {}),
+            }
+          : null;
+
       const payload = {
         id: "react-" + Date.now() + Math.random(),
         roomId,
@@ -2206,7 +2231,9 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         emoji: data.emoji,
         gifUrl: data.gifUrl || data.emojiData?.gifUrl || null,
         name: data.name || data.emojiData?.name || null,
-        emojiData: data.emojiData || null,
+        diceValue,
+        handResult,
+        emojiData: mergedEmojiData,
         user: data.user || user?.name,
         userId: data.userId || (user as any)?._id || (user as any)?.userId,
         seatIndex: typeof data.seatIndex === 'number' ? data.seatIndex : null,
