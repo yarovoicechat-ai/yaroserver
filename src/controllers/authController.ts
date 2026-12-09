@@ -20,6 +20,34 @@ import { checkAndLockDeviceRegistration } from "../services/deviceLimitService";
 import { getDefaultNameForPolicy, getNamePolicy, validateNameAgainstPolicy } from "../services/namePolicy.service";
 import { checkUserBanStatus, checkDeviceBanStatus, formatBanPayload, syncDeviceRecord } from "../services/ban.service";
 
+const escapeRegex = (val: string): string => val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const notDeletedFilter = {
+  $or: [{ isDeleted: false }, { isDeleted: { $exists: false } }],
+};
+
+const buildEmailMatchConditions = (rawEmail?: string): Record<string, any>[] => {
+  const clean = String(rawEmail || "").trim().toLowerCase();
+  if (!clean) return [];
+  const [localPart, domainPart] = clean.split("@");
+  const conditions: Record<string, any>[] = [{ email: clean }];
+
+  if (localPart && (domainPart === "gmail.com" || domainPart === "googlemail.com")) {
+    const dotless = localPart.replace(/\./g, "");
+    const dottedPattern = dotless.split("").map(escapeRegex).join("\\.?");
+    conditions.push({
+      email: {
+        $regex: new RegExp(`^\\s*${dottedPattern}@(?:gmail|googlemail)\\.com\\s*$`, "i"),
+      },
+    });
+  } else {
+    conditions.push({
+      email: { $regex: new RegExp(`^\\s*${escapeRegex(clean)}\\s*$`, "i") },
+    });
+  }
+  return conditions;
+};
+
 /**
  * Newly registered users start with a clean slate without any equipped frame,
  * badge, or store inventory items (no admin or foreign frames).
@@ -150,7 +178,11 @@ export const checkPhoneAvailability = async (req: Request, res: Response, next: 
       });
     }
 
-    const existingUser = await User.findOne({ phoneNumber: phone, role: { $in: APP_ACCOUNT_ROLES }, isDeleted: false }).lean();
+    const existingUser = await User.findOne({
+      phoneNumber: phone,
+      role: { $in: APP_ACCOUNT_ROLES },
+      $and: [notDeletedFilter],
+    }).lean();
 
     if (existingUser) {
       if (existingUser.isBlocked) {
@@ -209,7 +241,11 @@ export const userRegister = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 401, false, firebaseVerification.message);
     }
 
-    const duplicatePhoneUser = await User.findOne({ phoneNumber, role: { $in: APP_ACCOUNT_ROLES }, isDeleted: false });
+    const duplicatePhoneUser = await User.findOne({
+      phoneNumber,
+      role: { $in: APP_ACCOUNT_ROLES },
+      $and: [notDeletedFilter],
+    });
     if (duplicatePhoneUser) {
       return sendResponse(res, 400, false, "Phone number already registered");
     }
@@ -627,6 +663,27 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
       ]
     }).sort({ createdAt: 1, userId: 1 });
 
+    // Fallback 1: match case-insensitive / trimmed / Gmail dot-equivalent email within app roles
+    if (!user && normalizedEmail) {
+      const emailConditions = buildEmailMatchConditions(normalizedEmail);
+      if (emailConditions.length > 0) {
+        user = await User.findOne({
+          $or: emailConditions,
+          role: { $in: [...APP_ACCOUNT_ROLES, "User", "Host"] },
+          $and: [notDeletedFilter],
+        }).sort({ createdAt: 1, userId: 1 });
+      }
+    }
+
+    // Fallback 2: if an existing Google-linked account later had its role promoted (not panel-created),
+    // still sign into that Google account by exact googleId instead of creating a duplicate ID.
+    if (!user && googleUserInfo.googleId) {
+      user = await User.findOne({
+        googleId: googleUserInfo.googleId,
+        $and: [notDeletedFilter],
+      }).sort({ createdAt: 1, userId: 1 });
+    }
+
     // A panel identity with this email is independent. Never issue an app session
     // for it: continue through app signup when no app account exists.
 
@@ -644,6 +701,9 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
         );
       }
 
+      if (!user.userId) {
+        user.userId = await generateUniqueId();
+      }
       if (!user.googleId || user.googleId !== googleUserInfo.googleId) {
         user.googleId = googleUserInfo.googleId;
       }
@@ -670,6 +730,7 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
       return sendResponse(res, 200, true, "Google login successful", {
         accessToken,
         refreshToken,
+        userId: user.userId,
         role: user.role,
         gender: user.gender,
         isAccount: true,
@@ -738,13 +799,14 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
       approvedGoogleName = `User${Math.floor(1000 + Math.random() * 9000)}`;
     }
 
-    const existingEmailUser = await User.findOne({
-      email: normalizedEmail,
-      role: { $in: APP_ACCOUNT_ROLES },
-      $and: [
-        { $or: [{ isDeleted: false }, { isDeleted: { $exists: false } }] }
-      ]
-    }).sort({ createdAt: 1, userId: 1 });
+    const emailMatchList = buildEmailMatchConditions(normalizedEmail);
+    const existingEmailUser = normalizedEmail
+      ? await User.findOne({
+          $or: emailMatchList,
+          role: { $in: [...APP_ACCOUNT_ROLES, "User", "Host"] },
+          $and: [notDeletedFilter],
+        }).sort({ createdAt: 1, userId: 1 })
+      : null;
     if (existingEmailUser) {
       const userBan = await checkUserBanStatus(existingEmailUser);
       if (userBan.isBanned) {
@@ -762,7 +824,14 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
       if (!payload.email_verified) {
         return sendResponse(res, 403, false, "Google email must be verified");
       }
+      if (!existingEmailUser.userId) {
+        existingEmailUser.userId = await generateUniqueId();
+      }
       existingEmailUser.googleId = googleUserInfo.googleId;
+      if (normalizedEmail && (!existingEmailUser.email || existingEmailUser.email.toLowerCase() !== normalizedEmail)) {
+        existingEmailUser.email = normalizedEmail;
+      }
+      existingEmailUser.emailVerified = true;
       existingEmailUser.device = existingEmailUser.device || { createdDeviceId: "", currentDeviceId: "", loggedInDeviceIds: [] };
       if (!existingEmailUser.device.createdDeviceId) existingEmailUser.device.createdDeviceId = deviceId || '';
       if (deviceId && !existingEmailUser.device.loggedInDeviceIds.includes(deviceId)) {
@@ -772,10 +841,12 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
       const accessToken = await generateToken(existingEmailUser.userId.toString(), "access");
       const refreshToken = await generateToken(existingEmailUser.userId.toString(), "refresh");
       existingEmailUser.refreshToken = refreshToken;
+      existingEmailUser.activeToken = accessToken;
       await existingEmailUser.save();
       return sendResponse(res, 200, true, "Google account linked successfully", {
         accessToken,
         refreshToken,
+        userId: existingEmailUser.userId,
         role: existingEmailUser.role,
         gender: existingEmailUser.gender,
         isAccount: true,
@@ -875,7 +946,7 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
       console.warn('Failed to record welcome bonus recharge history:', rechargeLogErr);
     }
 
-    return sendResponse(res, 201, true, "Google signup successful", { accessToken, refreshToken, role: userCreated.role, gender: userCreated.gender });
+    return sendResponse(res, 201, true, "Google signup successful", { accessToken, refreshToken, userId: userCreated.userId, role: userCreated.role, gender: userCreated.gender, isAccount: true });
 
   } catch (error: any) {
     if (error?.code === 11000) return sendResponse(res, 409, false, "An app account with this email or phone number already exists. Please sign in.");
@@ -910,7 +981,10 @@ export const userRefreshToken = async (req: Request, res: Response, next: NextFu
         return sendResponse(res as any, 401, false, "Invalid refresh token");
       }
 
-      const user = await User.findOne({ userId: decoded.userId, isDeleted: false });
+      const user = await User.findOne({
+        userId: decoded.userId,
+        $or: [{ isDeleted: false }, { isDeleted: { $exists: false } }],
+      });
       if (!user) {
         return sendResponse(res as any, 404, false, "Account deleted or not found");
       }

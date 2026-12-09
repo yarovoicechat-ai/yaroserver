@@ -38,10 +38,83 @@ import { deleteImageFromCloudinary } from "../utils/cloudinary";
 import { getAccessibleUserFilter } from "./formsController";
 import { generateSecureHash } from "../utils/passwordHelper";
 import { PANEL_ACCOUNT_ROLES } from "../utils/accountScope";
+import { HierarchyScopeService } from "../utils/hierarchyScope";
 import { checkIdTaken } from './uniqueIdRequest.controller';
 import Host from "../models/host.model";
 import { validateAvatarSecurity } from "../utils/avatarSecurity";
 import { getNamePolicy, validateNameAgainstPolicy } from "../services/namePolicy.service";
+
+const escapeUserRegex = (val: string): string => val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const ACTIVE_USER_FILTER = {
+  isDeleted: { $ne: true },
+  status: { $ne: 'Deleted' },
+};
+
+export const findUserByAnyIdentifier = async (
+  rawIdentifier: string,
+  extraFilter: Record<string, any> = {},
+  lean = false
+): Promise<any> => {
+  const trimmed = String(rawIdentifier || '').trim();
+  if (!trimmed) return null;
+
+  const cleanHandle = trimmed.replace(/^@+/, '');
+  const escaped = escapeUserRegex(trimmed);
+  const escapedHandle = escapeUserRegex(cleanHandle);
+  const numVal = Number(trimmed);
+  const orConditions: any[] = [
+    { meethiId: trimmed },
+    { customDisplayId: trimmed },
+    { equippedCustomId: trimmed },
+    { uniqueId: trimmed },
+    { displayId: trimmed },
+    { officialDisplayId: trimmed },
+    { equippedVipId: trimmed },
+    { employeeCode: trimmed },
+    { specialCode: trimmed },
+    { userName: trimmed },
+    { userName: cleanHandle },
+    { phoneNumber: trimmed },
+    { email: trimmed.toLowerCase() },
+    { email: { $regex: new RegExp(`^${escaped}$`, 'i') } },
+    { userName: { $regex: new RegExp(`^${escapedHandle}$`, 'i') } },
+  ];
+
+  if (!isNaN(numVal) && Number.isFinite(numVal) && /^\d+$/.test(trimmed)) {
+    orConditions.unshift({ userId: numVal });
+  }
+  if (mongoose.Types.ObjectId.isValid(trimmed)) {
+    orConditions.unshift({ _id: new mongoose.Types.ObjectId(trimmed) });
+  }
+
+  const query = {
+    ...ACTIVE_USER_FILTER,
+    ...extraFilter,
+    $or: orConditions,
+  };
+
+  let found = lean ? await User.findOne(query).lean() : await User.findOne(query);
+  if (!found) {
+    const entitlement = await IdentityEntitlement.findOne({
+      type: { $in: ['unique_id', 'official_id'] },
+      'config.displayId': trimmed,
+      status: 'active',
+    })
+      .select('userId userObjectId')
+      .lean();
+    if (entitlement) {
+      const fallbackOr: any[] = [];
+      if (entitlement.userObjectId) fallbackOr.push({ _id: entitlement.userObjectId });
+      if (entitlement.userId) fallbackOr.push({ userId: Number(entitlement.userId) });
+      if (fallbackOr.length > 0) {
+        const fbQuery = { ...ACTIVE_USER_FILTER, ...extraFilter, $or: fallbackOr };
+        found = lean ? await User.findOne(fbQuery).lean() : await User.findOne(fbQuery);
+      }
+    }
+  }
+  return found;
+};
 
 
 // set user name by authorized users
@@ -208,8 +281,9 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
     const limitNumber = Math.max(1, parseInt(limit as string, 10) || 10);
     const skip = (pageNumber - 1) * limitNumber;
 
-    const isAdminRequester = ['owner', 'superadmin', 'superadmin', 'admin', 'operator', 'customersupport'].includes(String(role || '').toLowerCase());
-    const { status } = req.query;
+    const requesterRoleNorm = String(role || '').toLowerCase().replace(/[-_\s]/g, '');
+    const isAdminRequester = ['owner', 'superadmin', 'admin', 'operator', 'customersupport', 'countrymanager', 'statemanager', 'bdleader', 'bd', 'agency'].includes(requesterRoleNorm);
+    const { status, appOnly } = req.query;
 
     // Public / App user search support across all user roles (only for non-admin requests)
     if (search && !isAdminRequester) {
@@ -230,7 +304,7 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
         {
           $expr: {
             $regexMatch: {
-              input: { $toString: "$userId" },
+              input: { $toString: { $ifNull: ["$userId", ""] } },
               regex: escapedSearch,
               options: "i",
             },
@@ -241,7 +315,7 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
         orConditions.push({ userId: Number(searchStr) });
       }
       const searchFilter: any = {
-        isDeleted: false,
+        isDeleted: { $ne: true },
         isBlocked: { $ne: true },
         $or: orConditions,
       };
@@ -265,110 +339,113 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    switch (role) {
-      case "owner":
-      case "operator":
-      case "superAdmin":
-      case "admin": {
-        const filter: any = {
-          isDeleted: false,
-        };
+    if (['owner', 'operator', 'superadmin', 'admin', 'customersupport', 'countrymanager', 'statemanager', 'bdleader', 'bd', 'agency'].includes(requesterRoleNorm)) {
+      const filter: any = {
+        ...ACTIVE_USER_FILTER,
+      };
 
-        if (status === 'suspended' || status === 'banned') {
-          filter.$or = [{ isBanned: true }, { isBlocked: true }];
-        }
-
-        if (targetRole && targetRole !== 'all') {
-          filter.role = targetRole;
-        } else if (!status && !String(search || '').trim()) {
-          // Exclude Admin Panel Staff roles from default browsing list unless explicitly searched or filtered by status/role
-          filter.role = { $nin: PANEL_ACCOUNT_ROLES };
-        }
-
-        if (startDate || endDate) {
-          const createdAtFilter: any = {};
-          if (startDate) {
-            const start = new Date(startDate as string);
-            if (!isNaN(start.getTime())) {
-              createdAtFilter.$gte = start;
-            }
-          }
-          if (endDate) {
-            const end = new Date(endDate as string);
-            if (!isNaN(end.getTime())) {
-              if (typeof endDate === 'string' && endDate.length <= 10) {
-                end.setHours(23, 59, 59, 999);
-              }
-              createdAtFilter.$lte = end;
-            }
-          }
-          if (Object.keys(createdAtFilter).length > 0) {
-            filter.createdAt = createdAtFilter;
-          }
-        }
-
-        if (search) {
-          const searchStr = String(search).trim();
-          const escapedSearch = searchStr.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
-          const searchRegex = new RegExp(escapedSearch, 'i');
-          const orConditions: any[] = [
-            { name: searchRegex },
-            { email: searchRegex },
-            { userName: searchRegex },
-            { phoneNumber: searchRegex },
-            { meethiId: searchRegex },
-            { employeeCode: searchRegex },
-            { specialCode: searchRegex },
-            { referralCode: searchRegex },
-            { equippedVipId: searchRegex },
-            { customDisplayId: searchRegex },
-            { equippedCustomId: searchRegex },
-            { displayId: searchRegex },
-            { uniqueId: searchRegex },
-            { officialDisplayId: searchRegex },
-            {
-              $expr: {
-                $regexMatch: {
-                  input: { $toString: "$userId" },
-                  regex: escapedSearch,
-                  options: "i",
-                },
-              },
-            },
-          ];
-          if (!isNaN(Number(searchStr))) {
-            orConditions.push({ userId: Number(searchStr) });
-          }
-          if (filter.$or) {
-            filter.$and = [{ $or: filter.$or }, { $or: orConditions }];
-            delete filter.$or;
-          } else {
-            filter.$or = orConditions;
-          }
-        }
-
-        const totalUsers = await User.countDocuments(filter);
-        const users = await User.find(filter)
-          .select("country age userId meethiId name userName coins diamonds isBlocked isBanned banType banReason bannedAt bannedUntil bannedByName hasVideoAccess canWatchTogether createdAt role email phoneNumber image avatar gender level isVIP employeeCode specialCode equippedVipId customDisplayId equippedCustomId displayId uniqueId")
-          .sort({ createdAt: -1 })
-          .skip(skip)
-          .limit(limitNumber)
-          .lean();
-
-        return sendResponse(res, 200, true, "Users fetched successfully", {
-          users,
-          usersData: {
-            users,
-            totalUsers,
-            currentPage: pageNumber,
-            totalPages: Math.ceil(totalUsers / limitNumber),
-            limit: limitNumber,
-          }
-        });
+      if (['countrymanager', 'statemanager', 'bdleader', 'bd', 'agency'].includes(requesterRoleNorm) && req.user?.id) {
+        Object.assign(filter, HierarchyScopeService.buildUserScope({ id: String(req.user.id), role: role || '' }));
       }
 
+      if (status === 'suspended' || status === 'banned') {
+        filter.$or = [{ isBanned: true }, { isBlocked: true }];
+      }
+
+      if (targetRole && targetRole !== 'all') {
+        filter.role = targetRole;
+      } else if (appOnly === 'true' && !status && !String(search || '').trim()) {
+        filter.role = { $nin: PANEL_ACCOUNT_ROLES };
+      }
+
+      if (startDate || endDate) {
+        const createdAtFilter: any = {};
+        if (startDate) {
+          const start = new Date(startDate as string);
+          if (!isNaN(start.getTime())) {
+            createdAtFilter.$gte = start;
+          }
+        }
+        if (endDate) {
+          const end = new Date(endDate as string);
+          if (!isNaN(end.getTime())) {
+            if (typeof endDate === 'string' && endDate.length <= 10) {
+              end.setHours(23, 59, 59, 999);
+            }
+            createdAtFilter.$lte = end;
+          }
+        }
+        if (Object.keys(createdAtFilter).length > 0) {
+          filter.createdAt = createdAtFilter;
+        }
+      }
+
+      if (search) {
+        const searchStr = String(search).trim();
+        const escapedSearch = searchStr.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+        const searchRegex = new RegExp(escapedSearch, 'i');
+        const orConditions: any[] = [
+          { name: searchRegex },
+          { email: searchRegex },
+          { userName: searchRegex },
+          { phoneNumber: searchRegex },
+          { meethiId: searchRegex },
+          { employeeCode: searchRegex },
+          { specialCode: searchRegex },
+          { referralCode: searchRegex },
+          { equippedVipId: searchRegex },
+          { customDisplayId: searchRegex },
+          { equippedCustomId: searchRegex },
+          { displayId: searchRegex },
+          { uniqueId: searchRegex },
+          { officialDisplayId: searchRegex },
+          {
+            $expr: {
+              $regexMatch: {
+                input: { $toString: { $ifNull: ["$userId", ""] } },
+                regex: escapedSearch,
+                options: "i",
+              },
+            },
+          },
+        ];
+        if (!isNaN(Number(searchStr))) {
+          orConditions.push({ userId: Number(searchStr) });
+        }
+        if (mongoose.Types.ObjectId.isValid(searchStr)) {
+          orConditions.push({ _id: new mongoose.Types.ObjectId(searchStr) });
+        }
+        if (filter.$or) {
+          filter.$and = [...(filter.$and || []), { $or: filter.$or }, { $or: orConditions }];
+          delete filter.$or;
+        } else {
+          filter.$or = orConditions;
+        }
+      }
+
+      const totalUsers = await User.countDocuments(filter);
+      const users = await User.find(filter)
+        .select("country age userId meethiId name userName coins diamonds isBlocked isBanned banType banReason bannedAt bannedUntil bannedByName hasVideoAccess canWatchTogether createdAt role email phoneNumber image avatar gender level isVIP employeeCode specialCode equippedVipId customDisplayId equippedCustomId displayId uniqueId")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limitNumber)
+        .lean();
+
+      return sendResponse(res, 200, true, "Users fetched successfully", {
+        users,
+        usersData: {
+          users,
+          totalUsers,
+          currentPage: pageNumber,
+          totalPages: Math.ceil(totalUsers / limitNumber),
+          limit: limitNumber,
+        }
+      });
+    }
+
+    switch (role) {
       case "host": {
-        const host = await User.findOne({ userId })
+        const host = await User.findOne({ userId, ...ACTIVE_USER_FILTER })
           .select("country age userId name email phoneNumber gender role bio image audio coins diamonds isBlocked emailVerified phoneVerified language frameId isUserName userName isActive level faceVerificationStatus kycVerificationStatus profileCompleted welcomeRewardClaimed referralClaimed referralCode equippedFrame equippedFrameAsset equippedMicWave equippedChatBubble equippedChatBubbleAsset equippedEntry equippedEntryAsset equippedTassel equippedTasselAsset equippedEntrance equippedEntranceAsset storeInventory")
           .lean();
         if (host && host.level === undefined) host.level = 6;
@@ -376,7 +453,7 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
       }
 
       case "user": {
-        const user = await User.findOne({ userId })
+        const user = await User.findOne({ userId, ...ACTIVE_USER_FILTER })
           .select("country age userId name email gender phoneNumber role bio image coins diamonds isBlocked emailVerified phoneVerified language isUserName userName isActive level faceVerificationStatus kycVerificationStatus profileCompleted welcomeRewardClaimed referralClaimed referralCode equippedFrame equippedFrameAsset equippedMicWave equippedChatBubble equippedChatBubbleAsset equippedEntry equippedEntryAsset equippedTassel equippedTasselAsset equippedEntrance equippedEntranceAsset storeInventory")
           .lean();
         if (user && user.level === undefined) user.level = 6;
@@ -395,57 +472,40 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
 // get user by query with role based access
 export const getUserById = async (req: AuthRequest, res: Response) => {
   try {
-    const { role, userId: requesterId } = req.user || {};
+    const { role } = req.user || {};
     const { userId } = req.params;
-    const { name, email, phoneNumber } = req.query; // Query params for superAdmin
+    const { name, email, phoneNumber } = req.query;
 
-    let query: any = { isDeleted: false };
+    const requesterRoleNorm = String(role || '').toLowerCase().replace(/[-_\s]/g, '');
+    const allowedPanelLookupRoles = ['owner', 'operator', 'superadmin', 'admin', 'countrymanager', 'statemanager', 'customersupport'];
 
-    // Only owner/operator may search arbitrary users.
-    if (["owner", "operator"].includes(role || "")) {
-      if (userId) query.userId = userId;
-      if (name) query.name = name;
-      if (email) query.email = email;
-      if (phoneNumber) query.phoneNumber = phoneNumber;
-    } else {
-      // For other roles, userId is required
-      if (!userId) {
-        return sendResponse(res, 400, false, "User ID is required");
-      }
-      query.userId = userId;
-    }
-
-    // Role-based filtering
-    switch (role) {
-      case "owner":
-      case "operator":
-        break;
-
-      case "superAdmin":
-      case "admin":
-      case "agency":
-      case "coinSeller":
-      case "customerSupport":
-        return sendResponse(res, 403, false, "Only owner and operator can view user details");
-
-
-      case "user":
-      case "host":
+    if (!allowedPanelLookupRoles.includes(requesterRoleNorm)) {
+      if (['user', 'host'].includes(requesterRoleNorm)) {
         return sendResponse(res, 403, false, "Access Denied - Users cannot fetch details");
-
-      default:
-        return sendResponse(res, 403, false, "Access Denied");
+      }
+      return sendResponse(res, 403, false, "Access Denied");
     }
 
-    // Fetch user based on the query
-    const user = await User.findOne(query);
+    let user: any = null;
+    if (userId) {
+      user = await findUserByAnyIdentifier(String(userId));
+    }
+
+    if (!user && (name || email || phoneNumber)) {
+      const query: any = { ...ACTIVE_USER_FILTER };
+      if (name) query.name = String(name).trim();
+      if (email) query.email = String(email).trim().toLowerCase();
+      if (phoneNumber) query.phoneNumber = String(phoneNumber).trim();
+      user = await User.findOne(query);
+    }
+
     if (!user) {
       return sendResponse(res, 404, false, "User not found");
     }
 
     return sendResponse(res, 200, true, "User fetched successfully", { user });
   } catch (error: any) {
-    await Logger("getUserById", error)
+    await Logger("getUserById", error);
     return sendResponse(res, 500, false, error.message);
   }
 };
@@ -519,14 +579,6 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
       updatedFields.uniqueId = cleanCustomId;
       updatedFields.displayId = cleanCustomId;
       updatedFields.meethiId = cleanCustomId;
-
-      const numVal = Number(cleanCustomId);
-      if (!isNaN(numVal) && Number.isInteger(numVal) && numVal > 0) {
-        const existingNum = await User.findOne({ userId: numVal, _id: { $ne: userToUpdate._id } });
-        if (!existingNum) {
-          updatedFields.userId = numVal;
-        }
-      }
 
       await IdentityEntitlement.findOneAndUpdate(
         { userObjectId: userToUpdate._id, type: 'unique_id' },
@@ -2533,17 +2585,7 @@ export const getAdminUserDetail = async (req: AuthRequest, res: Response) => {
   try {
     const { identifier } = req.params;
     if (!identifier) return sendResponse(res, 400, false, "Identifier required");
-    const num = Number(identifier);
-    const user = await User.findOne({
-      $or: [
-        { userId: !isNaN(num) ? num : -1 },
-        { _id: identifier.length === 24 ? identifier : null },
-        { userName: identifier },
-        { email: identifier },
-        { phoneNumber: identifier },
-      ].filter((c: any) => Object.values(c)[0] !== null),
-      isDeleted: false,
-    }).lean();
+    const user = await findUserByAnyIdentifier(String(identifier), {}, true);
 
     if (!user) return sendResponse(res, 404, false, "User not found");
     return sendResponse(res, 200, true, "User fetched successfully", { user });

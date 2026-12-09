@@ -57,7 +57,7 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
         ...(targetUserId ? [{ userId: targetUserId }] : []),
         ...(decoded?._id && Types.ObjectId.isValid(decoded._id) ? [{ _id: new Types.ObjectId(decoded._id) }] : [])
       ],
-      isDeleted: false
+      isDeleted: { $ne: true },
     }).select('-password -refreshToken');
 
     if (!user) {

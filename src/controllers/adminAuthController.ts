@@ -422,7 +422,16 @@ export const addCoinsToUser = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 400, false, "Invalid coins amount");
         }
 
-        const user = await User.findOne({ userId });
+        const user = await User.findOne({
+            $or: [
+                ...(!isNaN(Number(userId)) && String(userId).trim() !== '' ? [{ userId: Number(userId) }] : []),
+                { customDisplayId: String(userId).trim() },
+                { equippedCustomId: String(userId).trim() },
+                { meethiId: String(userId).trim() },
+                { uniqueId: String(userId).trim() },
+            ],
+            isDeleted: { $ne: true },
+        });
 
         if (!user) {
             return sendResponse(res, 404, false, "User not found");
@@ -478,7 +487,16 @@ export const addDiamondsToUser = async (req: AuthRequest, res: Response) => {
             return sendResponse(res, 400, false, "Invalid coins amount");
         }
 
-        const user = await User.findOne({ userId });
+        const user = await User.findOne({
+            $or: [
+                ...(!isNaN(Number(userId)) && String(userId).trim() !== '' ? [{ userId: Number(userId) }] : []),
+                { customDisplayId: String(userId).trim() },
+                { equippedCustomId: String(userId).trim() },
+                { meethiId: String(userId).trim() },
+                { uniqueId: String(userId).trim() },
+            ],
+            isDeleted: { $ne: true },
+        });
 
         if (!user) {
             return sendResponse(res, 404, false, "User not found");
@@ -525,23 +543,25 @@ export const verifyUserForRecharge = async (req: AuthRequest, res: Response) => 
         const trimmed = String(identifier).trim();
         const numId = Number(trimmed);
 
-        const query: any = { isDeleted: false };
+        const cleanHandle = trimmed.replace(/^@/, '');
+        const query: any = { isDeleted: { $ne: true } };
+        const lookupOr: any[] = [
+            { meethiId: trimmed },
+            { customDisplayId: trimmed },
+            { equippedCustomId: trimmed },
+            { uniqueId: trimmed },
+            { displayId: trimmed },
+            { employeeCode: trimmed },
+            { specialCode: trimmed },
+            { userName: trimmed },
+            { userName: cleanHandle },
+        ];
         if (!isNaN(numId) && numId > 0) {
-            query.$or = [
-                { userId: numId },
-                { meethiId: trimmed },
-                { userName: trimmed },
-                { userName: trimmed.replace(/^@/, '') }
-            ];
-        } else {
-            query.$or = [
-                { meethiId: trimmed },
-                { userName: trimmed },
-                { userName: trimmed.replace(/^@/, '') }
-            ];
+            lookupOr.unshift({ userId: numId });
         }
+        query.$or = lookupOr;
 
-        const user = await User.findOne(query).select("userId name userName meethiId image coins diamonds role isBlocked");
+        const user = await User.findOne(query).select("userId name userName meethiId customDisplayId equippedCustomId uniqueId displayId image coins diamonds role isBlocked");
 
         if (!user) {
             return sendResponse(res, 404, false, "User not found with this ID or Username");

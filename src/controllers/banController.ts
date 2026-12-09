@@ -61,13 +61,25 @@ export const banUser = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 400, false, 'User ID is required');
     }
 
-    const targetNum = Number(userId);
+    const rawLookup = String(userId).trim();
+    const targetNum = Number(rawLookup);
+    const targetOr: any[] = [
+      { meethiId: rawLookup },
+      { customDisplayId: rawLookup },
+      { equippedCustomId: rawLookup },
+      { uniqueId: rawLookup },
+      { displayId: rawLookup },
+      { userName: rawLookup.replace(/^@+/, '') },
+    ];
+    if (!isNaN(targetNum) && /^\d+$/.test(rawLookup)) {
+      targetOr.unshift({ userId: targetNum });
+    }
+    if (rawLookup.length === 24) {
+      targetOr.unshift({ _id: rawLookup });
+    }
     const target = await User.findOne({
-      $or: [
-        { userId: !isNaN(targetNum) ? targetNum : -1 },
-        { _id: String(userId).length === 24 ? userId : null },
-      ],
-      isDeleted: false,
+      $or: targetOr,
+      isDeleted: { $ne: true },
     });
 
     if (!target) {
@@ -167,13 +179,25 @@ export const unbanUser = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 400, false, 'User ID is required');
     }
 
-    const targetNum = Number(userId);
+    const rawLookup = String(userId).trim();
+    const targetNum = Number(rawLookup);
+    const targetOr: any[] = [
+      { meethiId: rawLookup },
+      { customDisplayId: rawLookup },
+      { equippedCustomId: rawLookup },
+      { uniqueId: rawLookup },
+      { displayId: rawLookup },
+      { userName: rawLookup.replace(/^@+/, '') },
+    ];
+    if (!isNaN(targetNum) && /^\d+$/.test(rawLookup)) {
+      targetOr.unshift({ userId: targetNum });
+    }
+    if (rawLookup.length === 24) {
+      targetOr.unshift({ _id: rawLookup });
+    }
     const target = await User.findOne({
-      $or: [
-        { userId: !isNaN(targetNum) ? targetNum : -1 },
-        { _id: String(userId).length === 24 ? userId : null },
-      ],
-      isDeleted: false,
+      $or: targetOr,
+      isDeleted: { $ne: true },
     });
 
     if (!target) {

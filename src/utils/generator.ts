@@ -34,16 +34,41 @@ export const generateUniqueId = async (): Promise<number> => {
             { new: true, upsert: true, setDefaultsOnInsert: true }
         );
 
-        if (!counterDoc || counterDoc.seq < 1000000001) {
+        let candidate = counterDoc?.seq || 1000000001;
+        if (candidate < 1000000001) {
             const updated = await Counter.findOneAndUpdate(
                 { modelName: "user" },
                 { $set: { seq: 1000000001 } },
                 { new: true, upsert: true }
             );
-            return updated?.seq || 1000000001;
+            candidate = updated?.seq || 1000000001;
         }
 
-        return counterDoc.seq;
+        // Guard against Counter falling behind manual/custom numeric IDs in MongoDB.
+        try {
+            const { User } = await import("../models/user.model");
+            for (let attempt = 0; attempt < 5; attempt++) {
+                const collision = await User.exists({ userId: candidate });
+                if (!collision) {
+                    return candidate;
+                }
+                const maxDoc = await User.findOne({ userId: { $type: "number" } })
+                    .sort({ userId: -1 })
+                    .select("userId")
+                    .lean();
+                const baseSeq = Math.max(Number(maxDoc?.userId || 0), candidate, 1000000000) + 1;
+                const bumped = await Counter.findOneAndUpdate(
+                    { modelName: "user" },
+                    { $max: { seq: baseSeq } },
+                    { new: true, upsert: true }
+                );
+                candidate = bumped?.seq && bumped.seq >= baseSeq ? bumped.seq : baseSeq;
+            }
+        } catch {
+            // Fall through to candidate if User model cannot be queried in unit-test mocks.
+        }
+
+        return candidate;
     } catch (error) {
         console.error("Error generating 10-digit sequential userId:", error);
         return Math.floor(1000000000 + Math.random() * 9000000000);

@@ -31,7 +31,7 @@ export const getOwnerUsers = async (req: AuthRequest, res: Response) => {
     }
 
     const { search, role, page = 1, limit = 20 } = req.query;
-    const filter: any = { isDeleted: false };
+    const filter: any = { isDeleted: { $ne: true } };
 
     if (role && role !== 'all') {
       filter.role = role;
@@ -47,10 +47,17 @@ export const getOwnerUsers = async (req: AuthRequest, res: Response) => {
         { email: regex },
         { phoneNumber: regex },
         { role: regex },
+        { meethiId: regex },
+        { customDisplayId: regex },
+        { equippedCustomId: regex },
+        { uniqueId: regex },
+        { displayId: regex },
+        { employeeCode: regex },
+        { specialCode: regex },
         {
           $expr: {
             $regexMatch: {
-              input: { $toString: "$userId" },
+              input: { $toString: { $ifNull: ["$userId", ""] } },
               regex: escaped,
               options: "i",
             },
@@ -108,13 +115,25 @@ export const changeUserRole = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 400, false, `Invalid role. Allowed roles: ${VALID_ROLES.join(', ')}`);
     }
 
-    const targetNum = Number(userId);
+    const rawLookup = String(userId).trim();
+    const targetNum = Number(rawLookup);
+    const targetOr: any[] = [
+      { meethiId: rawLookup },
+      { customDisplayId: rawLookup },
+      { equippedCustomId: rawLookup },
+      { uniqueId: rawLookup },
+      { displayId: rawLookup },
+      { userName: rawLookup.replace(/^@+/, '') },
+    ];
+    if (!isNaN(targetNum) && /^\d+$/.test(rawLookup)) {
+      targetOr.unshift({ userId: targetNum });
+    }
+    if (rawLookup.length === 24) {
+      targetOr.unshift({ _id: rawLookup });
+    }
     const target = await User.findOne({
-      $or: [
-        { userId: !isNaN(targetNum) ? targetNum : -1 },
-        { _id: String(userId).length === 24 ? userId : null },
-      ],
-      isDeleted: false,
+      $or: targetOr,
+      isDeleted: { $ne: true },
     });
 
     if (!target) {

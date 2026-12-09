@@ -1389,13 +1389,24 @@ export const deleteRequest = async (req: AuthRequest, res: Response) => {
     ]));
 
     const userIdentity: any[] = [{ emsRequestId: requestObj._id }];
-    if (requestObj.generatedUserId || requestObj.userId) {
-      userIdentity.push({ userId: requestObj.generatedUserId || requestObj.userId });
+    if (requestObj.generatedUserId) {
+      userIdentity.push({ userId: requestObj.generatedUserId });
     }
 
-    const usersToDelete = await User.find({ $or: userIdentity });
+    const candidateUsers = await User.find({ $or: userIdentity });
     const deletedUsers = [];
-    for (const linkedUser of usersToDelete) {
+    for (const linkedUser of candidateUsers) {
+      const linkedRole = String(linkedUser.role || '').trim();
+      const createdForThisRequest = String((linkedUser as any).emsRequestId || '') === String(requestObj._id);
+      const createdByPortal = ['EMS_PORTAL', 'PUBLIC_APPLICATION'].includes(
+        String(linkedUser.device?.createdDeviceId || '')
+      );
+      // Never delete pre-existing App accounts ('user'/'host') or accounts outside this request's created scope.
+      if (isAppRole(linkedRole)) continue;
+      if (!createdForThisRequest || (!createdByPortal && requestObj.userId && Number(requestObj.userId) === Number(linkedUser.userId))) {
+        continue;
+      }
+      if (targetUserRole && linkedRole.toLowerCase() !== targetUserRole.toLowerCase()) continue;
       deletedUsers.push(await permanentlyDeleteUserRecord(linkedUser));
     }
 
