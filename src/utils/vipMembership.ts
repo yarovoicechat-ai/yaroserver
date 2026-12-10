@@ -2,6 +2,29 @@ import { getVipAssets } from './vipAssets';
 
 export const vipLabel = (value: string = '') => String(value || '').replace(/SVIP/gi, 'VIP');
 
+export const DEFAULT_VIP_RECHARGE_THRESHOLDS: Record<number, number> = {
+  0: 50000,
+  1: 100000,
+  2: 250000,
+  3: 500000,
+  4: 1000000,
+  5: 2000000,
+};
+
+export function resolveVipRechargeThreshold(plan: {
+  level?: number;
+  rechargeThreshold?: number;
+  price?: number;
+}): number {
+  const configured = Number(plan?.rechargeThreshold || 0);
+  if (configured > 0) return configured;
+  const lvl = Number(plan?.level ?? 0);
+  if (DEFAULT_VIP_RECHARGE_THRESHOLDS[lvl] !== undefined) {
+    return DEFAULT_VIP_RECHARGE_THRESHOLDS[lvl];
+  }
+  return Math.max(0, Number(plan?.price || 0));
+}
+
 export function validateVipMedia(data: any): string | null {
   const isImage = (val: string) => /\.(png|jpe?g|webp|gif)(?:[?#]|$)/i.test(val);
   const isSvga = (val: string) => /\.svga(?:[?#]|$)/i.test(val);
@@ -70,6 +93,7 @@ export function presentVipPlan(plan: any) {
 
   return {
     ...plan,
+    rechargeThreshold: resolveVipRechargeThreshold(plan),
     name: vipLabel(plan.name),
     badge: vipLabel(plan.badge),
     description: vipLabel(plan.description),

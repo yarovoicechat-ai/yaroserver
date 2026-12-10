@@ -606,6 +606,11 @@ export const transferOfflineCoins = async (req: AuthRequest, res: Response) => {
       return { transaction, closingBalance };
     });
 
+    if (mode !== 'coinseller' && numAmount > 0) {
+      const { VipService } = await import('../services/vip.service');
+      void VipService.recordCoinRechargeAndSyncVip(target._id, numAmount, 'coin_seller_portal').catch(() => {});
+    }
+
     // Update seller activity & level
     const profile = await ensureSellerProfile(sellerDoc);
     profile.lastSaleAt = new Date();

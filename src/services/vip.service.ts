@@ -5,7 +5,9 @@ import { User } from '../models/user.model';
 import { EntryEffect } from '../models/entryEffect.model';
 import { LevelService } from './level.service';
 import { getVipAssets } from '../utils/vipAssets';
-import { membershipAssets, vipLabel } from '../utils/vipMembership';
+import { membershipAssets, vipLabel, resolveVipRechargeThreshold } from '../utils/vipMembership';
+import { IdentityEntitlement } from '../models/identityEntitlement.model';
+import { IdentityAuditLog } from '../models/identityAuditLog.model';
 
 export interface EffectiveVipExperience {
   isVip: boolean;
@@ -451,6 +453,300 @@ export class VipService {
     await user.save();
     return { success: true };
   }
+
+  /**
+   * Loads active VIP tiers ordered ascending by level, falling back to seeded defaults if empty.
+   */
+  static async getOrderedVipTiers() {
+    let tiers = await SvipTier.find({
+      status: 'active',
+      isActive: true,
+      level: { $lte: 5 },
+    })
+      .sort({ level: 1, sortOrder: 1 })
+      .lean();
+
+    if (!tiers.length) {
+      try {
+        const { DEFAULT_SVIP_TIER_PLANS } = await import('../controllers/svipPlan.controller');
+        tiers = [...DEFAULT_SVIP_TIER_PLANS].sort((a, b) => Number(a.level) - Number(b.level)) as any[];
+      } catch {
+        tiers = [...INITIAL_SVIP_TIERS].sort((a, b) => Number(a.level) - Number(b.level)) as any[];
+      }
+    }
+    return tiers;
+  }
+
+  static async getUserVipRechargeProgress(userIdentifier: string | number | mongoose.Types.ObjectId | unknown) {
+    const clean = String(userIdentifier || '').trim();
+    const orConds: any[] = [];
+    if (mongoose.Types.ObjectId.isValid(clean)) orConds.push({ _id: clean });
+    if (/^\d+$/.test(clean)) orConds.push({ userId: Number(clean) });
+    if (!orConds.length) throw new Error('Invalid user identifier');
+
+    const user: any = await User.findOne({ $or: orConds, isDeleted: { $ne: true } })
+      .select('userId name vipRechargeCoins isSvip svipLevel equippedSvipId equippedSvipExpiresAt equippedVipExpiresAt')
+      .lean();
+    if (!user) throw new Error('User not found');
+
+    const tiers = await this.getOrderedVipTiers();
+    const expiry = user.equippedSvipExpiresAt || user.equippedVipExpiresAt;
+    const isVipActive = Boolean(
+      user.isSvip &&
+      user.equippedSvipId &&
+      (!expiry || new Date(expiry).getTime() > Date.now())
+    );
+    const currentLevel = isVipActive ? Number(user.svipLevel ?? 0) : -1;
+    const totalRechargedCoins = Number(user.vipRechargeCoins || 0);
+
+    const progress = evaluateVipRechargeProgress({
+      totalRechargedCoins,
+      currentActive: isVipActive,
+      currentLevel,
+      tiers,
+    });
+
+    return {
+      vipRechargeCoins: totalRechargedCoins,
+      currentLevel,
+      currentSlug: isVipActive ? user.equippedSvipId : null,
+      isVipActive,
+      expiresAt: expiry || null,
+      ...progress,
+      tiers: tiers.map((t: any) => ({
+        level: Number(t.level),
+        slug: t.slug,
+        name: vipLabel(t.name),
+        rechargeThreshold: resolveVipRechargeThreshold(t),
+        durationDays: Number(t.durationDays || 30),
+        unlocked: totalRechargedCoins >= resolveVipRechargeThreshold(t),
+      })),
+    };
+  }
+
+  /**
+   * Credits user's VIP coin-recharge progress and automatically unlocks/upgrades VIP tier
+   * when rechargeThreshold milestones are reached.
+   */
+  static async recordCoinRechargeAndSyncVip(
+    userIdentifier: string | number | mongoose.Types.ObjectId | unknown,
+    rechargedCoins: number,
+    source: string = 'coin_recharge',
+  ) {
+    const coinsToAdd = Math.floor(Number(rechargedCoins || 0));
+    if (!userIdentifier || !Number.isFinite(coinsToAdd) || coinsToAdd <= 0) {
+      return null;
+    }
+
+    const clean = String(userIdentifier).trim();
+    const orConds: any[] = [];
+    if (mongoose.Types.ObjectId.isValid(clean)) orConds.push({ _id: clean });
+    if (/^\d+$/.test(clean)) orConds.push({ userId: Number(clean) });
+    if (!orConds.length) return null;
+
+    const updatedUser: any = await User.findOneAndUpdate(
+      { $or: orConds, isDeleted: { $ne: true } },
+      {
+        $inc: { vipRechargeCoins: coinsToAdd },
+        $set: { vipRechargeUpdatedAt: new Date() },
+      },
+      { new: true }
+    );
+    if (!updatedUser) return null;
+
+    const tiers = await this.getOrderedVipTiers();
+    if (!tiers.length) return { vipRechargeCoins: Number(updatedUser.vipRechargeCoins || 0), unlocked: false, upgraded: false };
+
+    const nowMs = Date.now();
+    const currentExpiry = updatedUser.equippedSvipExpiresAt || updatedUser.equippedVipExpiresAt;
+    const isVipActive = Boolean(
+      updatedUser.isSvip &&
+      updatedUser.equippedSvipId &&
+      (!currentExpiry || new Date(currentExpiry).getTime() > nowMs)
+    );
+    const currentLevel = isVipActive ? Number(updatedUser.svipLevel ?? 0) : -1;
+    const totalRechargedCoins = Number(updatedUser.vipRechargeCoins || 0);
+
+    const evaluation = evaluateVipRechargeProgress({
+      totalRechargedCoins,
+      currentActive: isVipActive,
+      currentLevel,
+      tiers,
+    });
+
+    if (!evaluation.qualifiedTier) {
+      return {
+        vipRechargeCoins: totalRechargedCoins,
+        unlocked: false,
+        upgraded: false,
+        currentLevel,
+        nextTier: evaluation.nextTier,
+        coinsRemaining: evaluation.coinsRemaining,
+      };
+    }
+
+    const matchedTier: any = evaluation.qualifiedTier;
+    const unlocked = !isVipActive;
+    const upgraded = isVipActive && Number(matchedTier.level) > currentLevel;
+
+    // Only modify user's active tier when unlocking, upgrading, or renewing the same tier.
+    if (unlocked || upgraded || Number(matchedTier.level) === currentLevel) {
+      const durationMs = Math.max(1, Number(matchedTier.durationDays || 30)) * 24 * 60 * 60 * 1000;
+      const baseTime = currentExpiry && new Date(currentExpiry).getTime() > nowMs && Number(matchedTier.level) === currentLevel
+        ? new Date(currentExpiry).getTime()
+        : nowMs;
+      const expiresAt = new Date(baseTime + durationMs);
+
+      const ownedSlugsToAdd = evaluation.qualifiedTiers.map((t: any) => t.slug).filter(Boolean);
+      await User.findByIdAndUpdate(updatedUser._id, {
+        $addToSet: { ownedSvipIds: { $each: ownedSlugsToAdd.length ? ownedSlugsToAdd : [matchedTier.slug] } },
+        $set: {
+          equippedSvipId: matchedTier.slug,
+          equippedVipExpiresAt: expiresAt,
+          equippedSvipExpiresAt: expiresAt,
+          isSvip: true,
+          svipLevel: Number(matchedTier.level),
+        },
+      });
+
+      const permanentNumericId = Number(updatedUser.userId);
+      if (unlocked || upgraded) {
+        await IdentityEntitlement.updateMany(
+          { userId: permanentNumericId, type: 'svip_tier', status: 'active' },
+          { $set: { status: 'expired' } }
+        ).catch(() => {});
+
+        await IdentityEntitlement.create({
+          userId: permanentNumericId,
+          userObjectId: updatedUser._id,
+          type: 'svip_tier',
+          config: {
+            planCode: matchedTier.planCode || `SVIP_${matchedTier.level}`,
+            slug: matchedTier.slug,
+            level: matchedTier.level,
+            tierName: vipLabel(matchedTier.name),
+            badge: vipLabel(matchedTier.badge),
+            heroBadgeUrl: matchedTier.heroBadgeUrl,
+            svipTagConfig: matchedTier.svipTagConfig,
+            svipBubbleConfig: matchedTier.svipBubbleConfig,
+            profileBadgeConfig: matchedTier.profileBadgeConfig,
+            privileges: matchedTier.privileges,
+          },
+          status: 'active',
+          startsAt: new Date(nowMs),
+          expiresAt,
+          grantedBy: { adminName: `Coin Recharge (${source})`, role: 'system' },
+          grantSource: 'purchase',
+          grantReason: `${upgraded ? 'Upgraded' : 'Unlocked'} ${vipLabel(matchedTier.name)} via ${coinsToAdd.toLocaleString()} Coin recharge (Total: ${totalRechargedCoins.toLocaleString()})`,
+        }).catch((err: any) => console.warn('[VIP] Entitlement create notice:', err?.message));
+
+        await IdentityAuditLog.create({
+          action: 'grant_entitlement',
+          targetUserId: permanentNumericId,
+          targetUserObjectId: updatedUser._id,
+          targetUserName: updatedUser.name || updatedUser.userName,
+          entitlementType: 'svip_tier',
+          details: {
+            source,
+            planSlug: matchedTier.slug,
+            level: matchedTier.level,
+            rechargedCoins: coinsToAdd,
+            totalRechargedCoins,
+            expiresAt,
+          },
+          performedBy: {
+            adminId: updatedUser._id,
+            adminName: updatedUser.name || 'User',
+            role: 'system',
+          },
+        }).catch(() => {});
+      }
+
+      try {
+        const [{ syncUserCosmeticsInActiveVoiceRooms }, { getIOOptional, getUserRoom }] = await Promise.all([
+          import('../utils/assetEquipHelper'),
+          import('../sockets'),
+        ]);
+        void syncUserCosmeticsInActiveVoiceRooms([updatedUser.userId, String(updatedUser._id)]).catch(() => {});
+        const io = getIOOptional?.();
+        if (io) {
+          const payload = {
+            equippedSvipId: matchedTier.slug,
+            isSvip: true,
+            svipLevel: Number(matchedTier.level),
+            vipRechargeCoins: totalRechargedCoins,
+            expiresAt,
+            unlocked,
+            upgraded,
+            tierName: vipLabel(matchedTier.name),
+          };
+          io.to(getUserRoom(String(updatedUser._id))).emit('vip:updated', payload);
+          if (updatedUser.userId) io.to(getUserRoom(String(updatedUser.userId))).emit('vip:updated', payload);
+        }
+      } catch {
+        // Non-blocking socket sync
+      }
+
+      return {
+        vipRechargeCoins: totalRechargedCoins,
+        unlocked,
+        upgraded,
+        tierLevel: Number(matchedTier.level),
+        tierSlug: matchedTier.slug,
+        tierName: vipLabel(matchedTier.name),
+        expiresAt,
+        nextTier: evaluation.nextTier,
+        coinsRemaining: evaluation.coinsRemaining,
+      };
+    }
+
+    return {
+      vipRechargeCoins: totalRechargedCoins,
+      unlocked: false,
+      upgraded: false,
+      currentLevel,
+      nextTier: evaluation.nextTier,
+      coinsRemaining: evaluation.coinsRemaining,
+    };
+  }
+}
+
+export function evaluateVipRechargeProgress({
+  totalRechargedCoins,
+  currentActive = false,
+  currentLevel = -1,
+  tiers = [],
+}: {
+  totalRechargedCoins: number;
+  currentActive?: boolean;
+  currentLevel?: number;
+  tiers: any[];
+}) {
+  const sorted = [...(tiers || [])].sort((a, b) => Number(a.level) - Number(b.level));
+  const total = Math.max(0, Number(totalRechargedCoins || 0));
+  const qualifiedTiers = sorted.filter((t) => {
+    const threshold = resolveVipRechargeThreshold(t);
+    return threshold > 0 && total >= threshold;
+  });
+  const qualifiedTier = qualifiedTiers.length ? qualifiedTiers[qualifiedTiers.length - 1] : null;
+  const highestLevel = qualifiedTier ? Number(qualifiedTier.level) : (currentActive ? currentLevel : -1);
+  const nextTierDoc = sorted.find((t) => Number(t.level) > highestLevel) || null;
+  const nextThreshold = nextTierDoc ? resolveVipRechargeThreshold(nextTierDoc) : 0;
+  const coinsRemaining = nextTierDoc ? Math.max(0, nextThreshold - total) : 0;
+
+  return {
+    qualifiedTier,
+    qualifiedTiers,
+    nextTier: nextTierDoc
+      ? {
+          level: Number(nextTierDoc.level),
+          slug: nextTierDoc.slug,
+          name: vipLabel(nextTierDoc.name),
+          rechargeThreshold: nextThreshold,
+        }
+      : null,
+    coinsRemaining,
+  };
 }
 
 export const INITIAL_VIP_PACKAGES = [

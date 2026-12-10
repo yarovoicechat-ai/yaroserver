@@ -500,6 +500,14 @@ export const verifyGooglePurchase = async (req: AuthRequest, res: Response) => {
       // 11. Award 2 Coins to referrer if referee is recharging
       void evaluateReferralRechargeReward(userId, productConfig.diamonds, createdRecord._id);
 
+      // 12. Record coin purchase toward VIP unlock / upgrade
+      const { VipService } = await import("../services/vip.service");
+      const vipUpgrade = await VipService.recordCoinRechargeAndSyncVip(
+        userId,
+        productConfig.diamonds,
+        "google_play"
+      ).catch(() => null);
+
       console.log(`[GOOGLE-VERIFY] RESPONSE SENT (COMPLETED)`);
       return res.status(200).json({
         success: true,
@@ -509,6 +517,7 @@ export const verifyGooglePurchase = async (req: AuthRequest, res: Response) => {
         coinsAdded: productConfig.diamonds,
         balance: updatedUser.diamonds,
         coins: updatedUser.coins,
+        vipUpgrade,
         message: `${productConfig.diamonds.toLocaleString()} Coins added successfully`,
       });
 
@@ -635,6 +644,12 @@ export const handleGooglePlayRTDN = async (req: any, res: Response) => {
                       { $inc: { diamonds: claimed.diamonds || claimed.coins || 0 } }, { session, new: true });
                     if (!credited) throw new Error('Purchase owner not found');
                   });
+                  const { VipService } = await import("../services/vip.service");
+                  void VipService.recordCoinRechargeAndSyncVip(
+                    existingTx.userId,
+                    existingTx.diamonds || existingTx.coins || 0,
+                    "google_play_rtdn"
+                  ).catch(() => {});
                 } finally { await session.endSession(); }
               }
             } else if (verifiedDetails.purchaseState === 'CANCELED' || notificationType === 2) {

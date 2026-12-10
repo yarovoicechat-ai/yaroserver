@@ -72,6 +72,8 @@ export interface UserInterface extends Document {
   isSvip?: boolean;
   svipLevel?: number;
   ownedSvipIds?: string[];
+  vipRechargeCoins?: number;
+  vipRechargeUpdatedAt?: Date | null;
   roomLockExpiresAt?: Date | null;
   equippedChatBubble?: string | null;
   equippedChatBubbleAsset?: any;

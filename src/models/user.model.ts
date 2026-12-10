@@ -123,6 +123,8 @@ const userSchema = new Schema<UserInterface>(
     isSvip: { type: Boolean, default: false },
     svipLevel: { type: Number, default: 0 },
     ownedSvipIds: [{ type: String, default: [] }],
+    vipRechargeCoins: { type: Number, default: 0, min: 0 },
+    vipRechargeUpdatedAt: { type: Date, default: null },
     equippedChatBubble: { type: String, default: null },
     equippedChatBubbleAsset: { type: Schema.Types.Mixed, default: null },
     equippedMicWave: { type: String, default: null },

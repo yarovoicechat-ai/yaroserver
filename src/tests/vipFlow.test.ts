@@ -1,6 +1,11 @@
 import assert from 'node:assert';
 import { test, describe } from 'node:test';
-import { VipService, INITIAL_VIP_PACKAGES, INITIAL_SVIP_TIERS } from '../services/vip.service';
+import {
+  VipService,
+  INITIAL_VIP_PACKAGES,
+  INITIAL_SVIP_TIERS,
+  evaluateVipRechargeProgress,
+} from '../services/vip.service';
 
 describe('VIP & SVIP Store System, Priorities & Responsive Fitting Tests', () => {
   // Test 1: Web Duniya Diamond Balance Requirement
@@ -170,5 +175,29 @@ describe('VIP & SVIP Store System, Priorities & Responsive Fitting Tests', () =>
     assert.strictEqual(processedRequests.has(req1), false);
     processedRequests.add(req1);
     assert.strictEqual(processedRequests.has(req1), true, 'Duplicate request must be rejected or replayed idempotently');
+  });
+
+  // Test 12: Coin Recharge Unlocks VIP+ and Auto-Upgrades Higher Tiers
+  test('12. evaluateVipRechargeProgress unlocks and upgrades VIP as coin recharges accumulate', () => {
+    const tiers = [
+      { level: 0, slug: 'vip-plus', name: 'VIP+', rechargeThreshold: 50000, durationDays: 35 },
+      { level: 1, slug: 'svip-1', name: 'VIP 1', rechargeThreshold: 100000, durationDays: 34 },
+      { level: 2, slug: 'svip-2', name: 'VIP 2', rechargeThreshold: 250000, durationDays: 33 },
+    ];
+
+    const step0 = evaluateVipRechargeProgress({ totalRechargedCoins: 20000, currentActive: false, currentLevel: -1, tiers });
+    assert.strictEqual(step0.qualifiedTier, null);
+    assert.strictEqual(step0.nextTier?.slug, 'vip-plus');
+    assert.strictEqual(step0.coinsRemaining, 30000);
+
+    const step1 = evaluateVipRechargeProgress({ totalRechargedCoins: 60000, currentActive: false, currentLevel: -1, tiers });
+    assert.strictEqual(step1.qualifiedTier?.slug, 'vip-plus');
+    assert.strictEqual(step1.nextTier?.slug, 'svip-1');
+    assert.strictEqual(step1.coinsRemaining, 40000);
+
+    const step2 = evaluateVipRechargeProgress({ totalRechargedCoins: 260000, currentActive: true, currentLevel: 0, tiers });
+    assert.strictEqual(step2.qualifiedTier?.slug, 'svip-2');
+    assert.strictEqual(step2.nextTier, null);
+    assert.strictEqual(step2.coinsRemaining, 0);
   });
 });

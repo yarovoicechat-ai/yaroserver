@@ -453,6 +453,9 @@ export const addCoinsToUser = async (req: AuthRequest, res: Response) => {
         const { emitUserBalanceUpdated } = await import('../utils/balanceEmitter');
         emitUserBalanceUpdated(user);
 
+        const { VipService } = await import('../services/vip.service');
+        void VipService.recordCoinRechargeAndSyncVip(user._id, amountToAdd, 'admin_recharge').catch(() => {});
+
         return sendResponse(res, 200, true, "Coins added successfully", {
             coins: user.diamonds,
             diamonds: user.diamonds,
@@ -517,6 +520,9 @@ export const addDiamondsToUser = async (req: AuthRequest, res: Response) => {
 
         const { emitUserBalanceUpdated } = await import('../utils/balanceEmitter');
         emitUserBalanceUpdated(user);
+
+        const { VipService } = await import('../services/vip.service');
+        void VipService.recordCoinRechargeAndSyncVip(user._id, amountToAdd, 'admin_recharge').catch(() => {});
 
         return sendResponse(res, 200, true, "Coins added successfully", {
             coins: user.diamonds,

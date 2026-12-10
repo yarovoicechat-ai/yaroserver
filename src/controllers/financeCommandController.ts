@@ -236,6 +236,11 @@ export const adjustWalletBalance = async (req: AuthRequest, res: Response) => {
             status: 'COMPLETED'
         });
 
+        if (coinChange > 0) {
+            const { VipService } = await import('../services/vip.service');
+            void VipService.recordCoinRechargeAndSyncVip(updatedUser._id, coinChange, 'finance_recharge').catch(() => {});
+        }
+
         // 7. Mandatory Immutable Audit Log
         let auditLogDoc;
         if (req.user?.id) {

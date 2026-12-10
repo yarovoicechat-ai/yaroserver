@@ -347,6 +347,13 @@ export const rechargeUserBySeller = async (req: AuthRequest, res: Response) => {
         // Award 2 Diamonds to referrer if referee is recharging via seller
         void evaluateReferralRechargeReward(targetUser._id, customerAmount);
 
+        const { VipService } = await import('../services/vip.service');
+        const vipUpgrade = await VipService.recordCoinRechargeAndSyncVip(
+          targetUser._id,
+          numDiamonds,
+          'seller_portal'
+        ).catch(() => null);
+
         Promise.all([import('../sockets'), User.findById(targetUser._id).select('diamonds userId').lean()])
           .then(([{ getIO, getUserRoom }, latestUser]) => {
             const io = getIO?.();
@@ -363,6 +370,7 @@ export const rechargeUserBySeller = async (req: AuthRequest, res: Response) => {
 
         return sendResponse(res, 200, true, `Successfully credited ${numDiamonds.toLocaleString()} Coins to ${targetUser.name}`, {
             receipt: result,
+            vipUpgrade,
             sellerBalance: result.sellerRemainingStock,
             sellerCoins: result.sellerRemainingStock,
             transaction: {

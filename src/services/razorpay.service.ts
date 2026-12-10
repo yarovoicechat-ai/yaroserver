@@ -192,6 +192,8 @@ export class RazorpayService {
         { $inc: { diamonds, coins: diamonds } }
       );
       void evaluateReferralRechargeReward(userId, diamonds, record._id);
+      const { VipService } = await import('./vip.service');
+      void VipService.recordCoinRechargeAndSyncVip(userId, diamonds, 'razorpay').catch(() => {});
     }
 
     return {

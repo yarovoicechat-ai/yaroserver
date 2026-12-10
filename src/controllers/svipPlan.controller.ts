@@ -559,6 +559,19 @@ export const getPublishedSvipPlans = async (_req: Request, res: Response) => {
   }
 };
 
+export const getMyVipRechargeProgress = async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.user?.id || req.user?.userId;
+    if (!userId) return sendResponse(res, 401, false, 'Unauthorized');
+
+    const { VipService } = await import('../services/vip.service');
+    const progress = await VipService.getUserVipRechargeProgress(String(userId));
+    return sendResponse(res, 200, true, 'VIP recharge progress fetched', progress);
+  } catch (error: any) {
+    return sendResponse(res, 500, false, error.message || 'Failed to fetch VIP recharge progress');
+  }
+};
+
 export const getSvipPlanDetails = async (req: Request, res: Response) => {
   try {
     const { idOrSlug } = req.params;

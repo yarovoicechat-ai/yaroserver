@@ -2,6 +2,7 @@ import express from 'express';
 import {
   getPublishedSvipPlans,
   getSvipPlanDetails,
+  getMyVipRechargeProgress,
   purchaseSvipPlan,
   adminListSvipPlans,
   adminCreateSvipPlan,
@@ -18,6 +19,7 @@ const adminRoles = requireRoles('owner', 'superAdmin', 'admin', 'operator');
 
 // Public / Mobile Client Catalog
 router.get('/', getPublishedSvipPlans);
+router.get('/my-progress', verifyToken, getMyVipRechargeProgress);
 router.get('/details/:idOrSlug', getSvipPlanDetails);
 
 // Authenticated Purchase
