@@ -13,6 +13,7 @@ import { registerVoiceRoomHandlers } from "./voiceRoomSocket";
 import { registerLiveBroadcastHandlers } from "./liveBroadcastSocket";
 import { registerGameSocketHandlers } from "../modules/games/game.socket";
 import { startRoomPKScheduler } from '../services/roomPk.service';
+import Family from '../models/family.model';
 
 // Redis Pub/Sub for Adapter
 const pubClient = redis;
@@ -65,6 +66,34 @@ const chatSocket = (io: Server) => {
         socket.join(userRoom);
         socket.join(`user:${userIdStr}`);
         if (socket.user.userId) socket.join(`user:${socket.user.userId}`);
+
+        // Auto-join user's active approved Family chat room if any
+        Family.findOne({
+          $or: [{ leader: userIdStr }, { coLeaders: userIdStr }, { members: userIdStr }],
+          approvalStatus: 'approved',
+          isActive: true,
+        })
+          .select('_id')
+          .lean()
+          .then((fam: any) => {
+            if (fam?._id) socket.join(`family:${String(fam._id)}`);
+          })
+          .catch(() => {});
+
+        socket.on('joinFamilyChat', async ({ familyId }: { familyId: string }) => {
+          if (!Types.ObjectId.isValid(String(familyId || ''))) return;
+          const memberFam = await Family.exists({
+            _id: familyId,
+            $or: [{ leader: userIdStr }, { coLeaders: userIdStr }, { members: userIdStr }],
+            approvalStatus: 'approved',
+            isActive: true,
+          });
+          if (memberFam) socket.join(`family:${familyId}`);
+        });
+
+        socket.on('leaveFamilyChat', ({ familyId }: { familyId: string }) => {
+          if (familyId) socket.leave(`family:${familyId}`);
+        });
 
         // Mark Online in Redis (with 24hr auto-expiry TTL to prevent Redis memory leak)
         await redis.sadd("online_users", userIdStr);

@@ -2,6 +2,7 @@ import { initializeSuperAdmin } from "../controllers/adminController";
 import { EmojiService } from "../services/emoji.service";
 import HostLevel from "../models/hostLevel.model";
 import { User } from "../models/user.model";
+import SystemConfig from "../models/systemConfig.model";
 import { IdentityEntitlement } from "../models/identityEntitlement.model";
 import { UserRole, Gender, AuthType } from "../constants/user";
 import { generateSecureHash } from "./passwordHelper";
@@ -120,11 +121,43 @@ const cleanupUser1000000002 = async (): Promise<void> => {
   }
 };
 
+const ensureFamilyFeatureActivated = async (): Promise<void> => {
+  try {
+    const existing: any = await SystemConfig.findOne({ key: 'global_config' }).lean();
+    if (!existing) {
+      await SystemConfig.create({
+        key: 'global_config',
+        isFamilyEnabled: true,
+        isCpEnabled: true,
+        isInviteEarnEnabled: false,
+        metadata: { familySystemActivatedAt: new Date().toISOString() },
+      });
+      console.info('[SystemConfig] Created global_config with isFamilyEnabled=true');
+      return;
+    }
+    if (!existing?.metadata?.familySystemActivatedAt) {
+      await SystemConfig.updateOne(
+        { key: 'global_config' },
+        {
+          $set: {
+            isFamilyEnabled: true,
+            'metadata.familySystemActivatedAt': new Date().toISOString(),
+          },
+        }
+      );
+      console.info('[SystemConfig] Activated isFamilyEnabled=true on global_config');
+    }
+  } catch (error: any) {
+    console.warn(`[SystemConfig] Family activation notice: ${error?.message}`);
+  }
+};
+
 export const initializeDatabase = async (): Promise<void> => {
   await connectDB();
   await initializeSuperAdmin();
   await seedDefaultHostLevels();
   await initializeOfficialReviewAccount();
   await cleanupUser1000000002();
+  await ensureFamilyFeatureActivated();
   await EmojiService.seedEmojisIfNeeded();
 };

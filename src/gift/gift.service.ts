@@ -12,6 +12,7 @@ import { broadcastGiftSuccess } from './gift.socket';
 import { LevelService } from '../services/level.service';
 import { RoomTaskService } from '../services/roomTask.service';
 import { RoomContributionService } from '../services/roomContribution.service';
+import { creditFamilyContribution } from '../controllers/family.controller';
 import { canSendVipGift } from './gift.eligibility';
 import {
   CreateCategoryDTO,
@@ -683,6 +684,15 @@ export class GiftService {
       } catch (contribErr: any) {
         console.warn('[GiftService] Room contribution recording error:', contribErr?.message);
       }
+    }
+
+    if (totalDiamonds > 0) {
+      creditFamilyContribution(
+        [String(sender._id), ...receivers.map((r) => String(r._id))],
+        totalDiamonds
+      ).catch((famErr: any) => {
+        console.warn('[GiftService] Family contribution recording error:', famErr?.message);
+      });
     }
 
     // 10. Real-time Socket Broadcast

@@ -16,13 +16,22 @@ export interface IFamilyInvitation {
   status: 'pending' | 'accepted' | 'rejected';
 }
 
+export interface IFamilyContribution {
+  user: mongoose.Types.ObjectId;
+  exp: number;
+  coins: number;
+  updatedAt: Date;
+}
+
 export interface IFamily extends Document {
   name: string;
   badgeText: string;
+  badgeColor?: string;
   avatar: string;
   cover?: string;
   notice?: string;
   slogan?: string;
+  familyRoomId?: string;
   level: number; // 1, 2, 3, or 4
   exp: number;
   leader: mongoose.Types.ObjectId;
@@ -32,6 +41,7 @@ export interface IFamily extends Document {
   maxMembers: number;
   ranking: number;
   diamondsEarned: number;
+  memberContributions: IFamilyContribution[];
   isActive: boolean;
   approvalStatus: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string;
@@ -50,6 +60,7 @@ const FamilySchema = new Schema<IFamily>(
   {
     name: { type: String, required: true, trim: true, unique: true },
     badgeText: { type: String, required: true, trim: true, default: 'YARO' },
+    badgeColor: { type: String, default: '#8B5CF6' },
     avatar: {
       type: String,
       default: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200',
@@ -60,6 +71,7 @@ const FamilySchema = new Schema<IFamily>(
     },
     notice: { type: String, default: 'Welcome to our Family! Let us conquer the leaderboards together.' },
     slogan: { type: String, default: 'United we rise, together we conquer!' },
+    familyRoomId: { type: String, default: '' },
     level: { type: Number, default: 1, min: 1, max: 4 },
     exp: { type: Number, default: 0, min: 0 },
     leader: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -69,6 +81,14 @@ const FamilySchema = new Schema<IFamily>(
     maxMembers: { type: Number, default: 20 },
     ranking: { type: Number, default: 999 },
     diamondsEarned: { type: Number, default: 0 },
+    memberContributions: [
+      {
+        user: { type: Schema.Types.ObjectId, ref: 'User' },
+        exp: { type: Number, default: 0 },
+        coins: { type: Number, default: 0 },
+        updatedAt: { type: Date, default: Date.now },
+      },
+    ],
     isActive: { type: Boolean, default: true, index: true },
     approvalStatus: {
       type: String,

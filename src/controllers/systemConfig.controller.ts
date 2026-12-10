@@ -67,8 +67,8 @@ export const updateAppConfig = async (req: Request, res: Response) => {
       dailyCheckinRewards, dailyTasksList,
     } = req.body;
     const update: any = {};
-    if (feature === 'family') update.isFamilyEnabled = Boolean(enabled);
-    if (feature === 'cp') update.isCpEnabled = Boolean(enabled);
+    if (feature === 'family' || feature === 'isFamilyEnabled') update.isFamilyEnabled = Boolean(enabled);
+    if (feature === 'cp' || feature === 'isCpEnabled') update.isCpEnabled = Boolean(enabled);
     if (feature === 'inviteEarn' || feature === 'invite' || feature === 'isInviteEarnEnabled') {
       update.isInviteEarnEnabled = Boolean(enabled);
     }
