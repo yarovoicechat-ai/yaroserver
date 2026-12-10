@@ -79,4 +79,30 @@ describe('Room Inactivity Timeout Rules (10 minutes)', () => {
       false
     );
   });
+
+  it('never kicks a participant who is actively speaking even if mute/seat flags lag', () => {
+    const start = 50_000_000;
+    const now = start + ROOM_INACTIVITY_TIMEOUT_MS + 60_000;
+    assert.strictEqual(
+      evaluateRoomInactivity({
+        now,
+        isSeated: true,
+        isMuted: true,
+        seatedSince: start,
+        mutedSince: start,
+        lastSpokeAt: now - 15_000,
+      }).shouldKick,
+      false
+    );
+    assert.strictEqual(
+      evaluateRoomInactivity({
+        now,
+        isSeated: false,
+        isMuted: true,
+        unseatedSince: start,
+        lastSpokeAt: now - 30_000,
+      }).shouldKick,
+      false
+    );
+  });
 });

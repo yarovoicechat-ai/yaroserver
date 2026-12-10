@@ -1,4 +1,5 @@
 export const ROOM_INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
+export const SPEECH_ACTIVITY_GRACE_MS = 2 * 60 * 1000;
 
 export type RoomInactivityReason = 'no_seat' | 'muted' | 'no_speech';
 
@@ -28,6 +29,13 @@ export const evaluateRoomInactivity = (input: RoomInactivityInput): RoomInactivi
 
   const now = Number(input.now) || Date.now();
   const limit = Number(input.timeoutMs) > 0 ? Number(input.timeoutMs) : ROOM_INACTIVITY_TIMEOUT_MS;
+  const speechGrace = Math.min(limit, SPEECH_ACTIVITY_GRACE_MS);
+
+  // Never auto-kick a participant who has spoken within the recent speech window,
+  // even if a mute/seat state update lagged behind Agora audio.
+  if (typeof input.lastSpokeAt === 'number' && input.lastSpokeAt > 0 && now - input.lastSpokeAt < speechGrace) {
+    return { shouldKick: false, reason: null, message: null };
+  }
 
   if (!input.isSeated) {
     if (typeof input.unseatedSince === 'number' && input.unseatedSince > 0 && now - input.unseatedSince >= limit) {

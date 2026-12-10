@@ -991,24 +991,42 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           });
 
           if (Array.isArray(state.seats)) {
-            state.seats = state.seats.map((seat) => {
-              if (!seat?.user) return seat;
+            const nextSeats = [];
+            for (const seat of state.seats) {
+              if (!seat?.user) {
+                nextSeats.push(seat);
+                continue;
+              }
               const seatCandidateIds = [
                 seat.user.userId,
                 (seat.user as any)._id,
                 (seat.user as any).id,
               ].filter(Boolean).map(String);
               const seatUid = seatCandidateIds[0] || '';
-              if (!seatUid || seatCandidateIds.includes(String(userData.userId))) return seat;
-              const hasActivePresence = seatCandidateIds.some((id) =>
+              if (!seatUid || seatCandidateIds.includes(String(userData.userId))) {
+                nextSeats.push(seat);
+                continue;
+              }
+              let hasActivePresence = seatCandidateIds.some((id) =>
                 activeOnlineIds.has(id) || disconnectGraceTimers.has(`${roomId}:${id}`)
               );
+              if (!hasActivePresence) {
+                for (const candidateId of seatCandidateIds) {
+                  const activeUserSockets = await io.in(`user:${candidateId}`).allSockets().catch(() => new Set<string>());
+                  if (activeUserSockets.size > 0) {
+                    hasActivePresence = true;
+                    break;
+                  }
+                }
+              }
               if (hasActivePresence) {
-                return seat;
+                nextSeats.push(seat);
+                continue;
               }
               prunedSeats.push({ seatIndex: seat.seatIndex, userId: seatUid });
-              return { ...seat, user: null, isMuted: true };
-            });
+              nextSeats.push({ ...seat, user: null, isMuted: true });
+            }
+            state.seats = nextSeats;
           }
           if (!state.seats[0]?.user) state.hostUser = null;
         }
@@ -1361,13 +1379,27 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       // Initialize/sync 10-minute room inactivity tracker
       const existingTracker = (socket as any).inactivityState;
       const trackerNow = Date.now();
-      const myJoinedSeat = state.seats.find((s) => String(s.user?.userId || '') === String(userData.userId));
+      const trackerCandidateIds = Array.from(
+        new Set(
+          [userData.userId, userData._id, userData.id, authUserDbId, authUserNumId]
+            .filter(Boolean)
+            .map((v) => String(v))
+        )
+      );
+      const myJoinedSeat = state.seats.find((s) => {
+        if (!s?.user) return false;
+        const seatIds = [s.user.userId, (s.user as any)._id, (s.user as any).id].filter(Boolean).map(String);
+        return seatIds.some((sid) =>
+          trackerCandidateIds.some((cid) => sid === cid || normalizeRoomId(sid) === normalizeRoomId(cid))
+        );
+      });
       const isSeatedNow = Boolean(myJoinedSeat);
       const isMutedNow = Boolean(myJoinedSeat?.isMuted);
       if (!existingTracker || existingTracker.roomId !== roomId) {
         (socket as any).inactivityState = {
           roomId,
           userId: String(userData.userId || ''),
+          candidateIds: trackerCandidateIds,
           isExempt: Boolean(authorizedHost || isGlobalManager || isStealth),
           supportsSpeechCheck: Boolean(data?.supportsSpeechActivity),
           isSeated: isSeatedNow,
@@ -1378,6 +1410,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           lastSpokeAt: isSeatedNow ? trackerNow : null,
         };
       } else {
+        existingTracker.candidateIds = trackerCandidateIds;
         existingTracker.isExempt = Boolean(authorizedHost || isGlobalManager || isStealth);
         if (data?.supportsSpeechActivity) existingTracker.supportsSpeechCheck = true;
       }
@@ -1393,22 +1426,31 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           evaluatingInactivity = true;
           try {
             const curState = await getVoiceRoomState(tracker.roomId);
-            const liveSeat = curState.seats.find((s) => String(s.user?.userId || '') === String(tracker.userId));
+            const candidateIds: string[] = Array.isArray(tracker.candidateIds) && tracker.candidateIds.length
+              ? tracker.candidateIds
+              : [String(tracker.userId || '')].filter(Boolean);
+            const liveSeat = curState.seats.find((s) => {
+              if (!s?.user) return false;
+              const sIds = [s.user.userId, (s.user as any)._id, (s.user as any).id].filter(Boolean).map(String);
+              return sIds.some((sid) => candidateIds.some((cid) => sid === cid || normalizeRoomId(sid) === normalizeRoomId(cid)));
+            });
             const liveSeated = Boolean(liveSeat);
-            const liveMuted = Boolean(liveSeat?.isMuted);
             const nowTs = Date.now();
+            const spokeRecently = Boolean(typeof tracker.lastSpokeAt === 'number' && tracker.lastSpokeAt > 0 && nowTs - tracker.lastSpokeAt < 120_000);
+            const liveMuted = spokeRecently ? false : Boolean(liveSeat?.isMuted);
             if (liveSeated && !tracker.isSeated) {
               tracker.unseatedSince = null;
               tracker.seatedSince = nowTs;
               tracker.lastSpokeAt = nowTs;
               tracker.mutedSince = liveMuted ? nowTs : null;
             } else if (!liveSeated && tracker.isSeated) {
-              tracker.unseatedSince = nowTs;
+              tracker.unseatedSince = spokeRecently ? null : nowTs;
               tracker.seatedSince = null;
               tracker.mutedSince = null;
-              tracker.lastSpokeAt = null;
+              if (!spokeRecently) tracker.lastSpokeAt = null;
             } else if (liveSeated) {
-              if (liveMuted && !tracker.isMuted) tracker.mutedSince = nowTs;
+              if (spokeRecently) tracker.mutedSince = null;
+              else if (liveMuted && !tracker.isMuted) tracker.mutedSince = nowTs;
               else if (!liveMuted && tracker.isMuted) tracker.mutedSince = null;
             }
             tracker.isSeated = liveSeated;
@@ -1553,12 +1595,13 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const tracker = (socket as any).inactivityState;
       if (tracker && tracker.roomId === roomId) {
         const seatNow = Date.now();
+        const assignedMuted = Boolean(state.seats[seatIndex]?.isMuted);
         tracker.isSeated = true;
-        tracker.isMuted = false;
+        tracker.isMuted = assignedMuted;
         tracker.unseatedSince = null;
         tracker.seatedSince = seatNow;
         tracker.lastSpokeAt = seatNow;
-        tracker.mutedSince = null;
+        tracker.mutedSince = assignedMuted ? seatNow : null;
       }
 
       console.log(`[VoiceRoom] ${userData.name} took seat #${seatIndex + 1} in room ${roomId}`);
@@ -1635,7 +1678,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
       const seatIndex = Number(data?.seatIndex);
       if (!rawRoomId || isNaN(seatIndex)) return;
-      const roomId = normalizeRoomId(rawRoomId);
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
 
       const socketRoomChannel = `voice_room_channel:${roomId}`;
       await withRoomSeatLock(roomId, async () => {
@@ -1696,11 +1739,15 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         seats: state.seats,
       };
 
-      io.to(socketRoomChannel).emit("voice_room:seat_muted", mutePayload);
+      io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:seat_muted", mutePayload);
       if (isOwnSeat && (socket as any).inactivityState?.roomId === roomId) {
         const tracker = (socket as any).inactivityState;
         tracker.isMuted = nextMuted;
         tracker.mutedSince = nextMuted ? Date.now() : null;
+        if (!nextMuted) {
+          tracker.lastSpokeAt = Date.now();
+          tracker.unseatedSince = null;
+        }
       }
       if (isModerator || (isProtectedManager && isOwnSeat && !nextMuted)) {
         io.to(socketRoomChannel).emit("voice_room:moderation_state", {
@@ -1725,7 +1772,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
       const seatIndex = Number(data?.seatIndex);
       if (!rawRoomId || isNaN(seatIndex) || seatIndex === 0) return;
-      const roomId = normalizeRoomId(rawRoomId);
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
 
       const state = await getVoiceRoomState(roomId);
       if (!(await canModerateRoom(socket, state, roomId, rawRoomId, 'canLockAnySeat'))) {
@@ -1783,7 +1830,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     try {
       const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
       if (!rawRoomId) return;
-      const roomId = normalizeRoomId(rawRoomId);
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
 
       const authUserDbId = String((user as any)?.id || (user as any)?._id || "").trim();
       const authUserNumId = String(user?.userId || "").trim();
@@ -1848,7 +1895,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     try {
       const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
       if (!rawRoomId) return;
-      const roomId = normalizeRoomId(rawRoomId);
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
       const requestedSeatIndex = data?.seatIndex !== undefined ? Number(data.seatIndex) : 1;
       if (!Number.isInteger(requestedSeatIndex) || requestedSeatIndex < 1) {
         socket.emit("voice_room:error", { message: "Invalid seat number" });
@@ -2604,9 +2651,14 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     const tracker = (socket as any).inactivityState;
     if (!tracker) return;
     const rawRid = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
-    if (!rawRid || normalizeRoomId(rawRid) !== tracker.roomId) return;
+    if (!rawRid) return;
+    const resolvedRid = resolveSocketRoomId(socket, rawRid);
+    if (resolvedRid !== tracker.roomId && normalizeRoomId(rawRid) !== tracker.roomId) return;
     tracker.supportsSpeechCheck = true;
     tracker.lastSpokeAt = Date.now();
+    tracker.mutedSince = null;
+    tracker.unseatedSince = null;
+    tracker.isMuted = false;
   });
 
   socket.on("voice_room:leave", (data?: any) => {
