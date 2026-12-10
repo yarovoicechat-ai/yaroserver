@@ -451,24 +451,29 @@ export const createFamily = async (req: any, res: Response) => {
     const user = await User.findById(userId);
     if (!user) return sendResponse(res, 404, false, 'User not found');
 
-    const CREATION_COST = 10000;
+    const userWealthLevel = Number((user as any).wealthLevel || (user as any).level || 1);
+    const isFreeByWealth = userWealthLevel > 35;
+    const CREATION_COST = isFreeByWealth ? 0 : 500000;
     const userDiamonds = Number(user.diamonds || 0);
 
-    if (userDiamonds < CREATION_COST) {
+    if (CREATION_COST > 0 && userDiamonds < CREATION_COST) {
       return sendResponse(
         res,
         400,
         false,
-        `Insufficient Diamonds! Creating a clan requires 10,000 Diamonds. Your balance is ${userDiamonds.toLocaleString()} Diamonds.`
+        `Insufficient Coins! Creating a family requires ${CREATION_COST.toLocaleString()} Coins (free for Wealth Lv.35+). Your balance is ${userDiamonds.toLocaleString()} Coins.`
       );
     }
 
     const { name, badgeText, badge, notice, slogan, avatar, cover } = req.body;
-    const finalBadge = (badgeText || badge || 'YARO').trim().toUpperCase();
-    const finalName = (name || '').trim();
+    const finalBadge = (badgeText || badge || 'YARO').trim().toUpperCase().slice(0, 8);
+    const finalName = (name || '').trim().slice(0, 8);
 
     if (!finalName) {
       return sendResponse(res, 400, false, 'Family name is required');
+    }
+    if (!finalBadge) {
+      return sendResponse(res, 400, false, 'Family label is required');
     }
 
     // Check if user is already in an active or pending family
@@ -495,9 +500,11 @@ export const createFamily = async (req: any, res: Response) => {
       return sendResponse(res, 400, false, 'Family name is already taken. Please choose another name.');
     }
 
-    // Deduct 10,000 Diamonds from user
-    user.diamonds = userDiamonds - CREATION_COST;
-    await user.save();
+    // Deduct creation fee from user if applicable
+    if (CREATION_COST > 0) {
+      user.diamonds = userDiamonds - CREATION_COST;
+      await user.save();
+    }
 
     const totalCount = await Family.countDocuments();
 
@@ -532,7 +539,9 @@ export const createFamily = async (req: any, res: Response) => {
       res,
       201,
       true,
-      'Clan application submitted to Admin Panel! 10,000 Diamonds deducted. Your clan will be active once approved by the Admin team. 👑',
+      isFreeByWealth
+        ? 'Family application submitted and is now Under Review by Admin (Free with Wealth Lv.35+).'
+        : `Family application submitted and is now Under Review by Admin (${CREATION_COST.toLocaleString()} Coins deducted).`,
       {
         family: populated,
         remainingDiamonds: user.diamonds,
@@ -1496,13 +1505,24 @@ export const adminRejectFamily = async (req: Request, res: Response) => {
     family.rejectionReason = reason || 'Clan creation guidelines not met';
     await family.save();
 
-    // Refund 10,000 diamonds back to creator!
-    const refundAmount = family.diamondsPaidForCreation || 10000;
-    await User.findByIdAndUpdate(family.leader, {
-      $inc: { diamonds: refundAmount },
-    });
+    // Refund creation fee paid (if any) back to creator
+    const refundAmount =
+      typeof family.diamondsPaidForCreation === 'number' ? family.diamondsPaidForCreation : 0;
+    if (refundAmount > 0) {
+      await User.findByIdAndUpdate(family.leader, {
+        $inc: { diamonds: refundAmount },
+      });
+    }
 
-    return sendResponse(res, 200, true, `Clan rejected. ${refundAmount} Diamonds refunded to applicant.`, { family });
+    return sendResponse(
+      res,
+      200,
+      true,
+      refundAmount > 0
+        ? `Family rejected. ${refundAmount.toLocaleString()} Coins refunded to applicant.`
+        : 'Family application rejected.',
+      { family }
+    );
   } catch (err: any) {
     return sendResponse(res, 500, false, err.message || 'Failed to reject family');
   }
