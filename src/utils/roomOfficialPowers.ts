@@ -1,6 +1,18 @@
 export const normalizeRoomPowerId = (value: unknown): string =>
   String(value ?? '').trim().replace(/^room_/i, '').toLowerCase();
 
+const expandRoomPowerAliases = (value: unknown): string[] => {
+  const base = normalizeRoomPowerId(value);
+  if (!base) return [];
+  const aliases = [base];
+  if (/^10000\d{3}$/.test(base)) {
+    aliases.push(`100000000${base.slice(5)}`.slice(-10));
+  } else if (/^1000000\d{3}$/.test(base)) {
+    aliases.push(`10000${base.slice(-3)}`);
+  }
+  return aliases;
+};
+
 export const normalizeAllowedRoomIds = (values: unknown): string[] => {
   const list = Array.isArray(values)
     ? values
@@ -32,12 +44,14 @@ export const isRoomAllowedForPowers = (
   if (!targetRoomIds || (Array.isArray(targetRoomIds) && targetRoomIds.length === 0)) {
     return true;
   }
-  const allowed = normalizeAllowedRoomIds(assigned.allowedRoomIds).map((id) => id.toLowerCase());
-  if (allowed.length === 0) return false;
+  const allowed = new Set(
+    normalizeAllowedRoomIds(assigned.allowedRoomIds).flatMap((id) => expandRoomPowerAliases(id)),
+  );
+  if (allowed.size === 0) return false;
   const candidates = (Array.isArray(targetRoomIds) ? targetRoomIds : [targetRoomIds])
-    .map((id) => normalizeRoomPowerId(id))
+    .flatMap((id) => expandRoomPowerAliases(id))
     .filter(Boolean);
-  return candidates.some((cand) => allowed.includes(cand));
+  return candidates.some((cand) => allowed.has(cand));
 };
 
 export const explicitRoomPowers = (account: any, targetRoomIds?: string | string[] | null) => {

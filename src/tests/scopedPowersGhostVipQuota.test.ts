@@ -87,4 +87,8 @@ test('locked room bypass follows scoped room power and full power rules', () => 
   assert.equal(explicitRoomPowers(partialMod).canManageAdmins, true);
   assert.equal(explicitRoomPowers(partialMod, ['10055']).canAssignRoomAdmin, true);
   assert.equal(explicitRoomPowers(partialMod, ['99999']).canAssignRoomAdmin, false);
+
+  const shorthandOfficialMod = { officialPowers: { canAssignRoomAdmin: true, roomScope: 'selected' as const, allowedRoomIds: ['10000086'] } };
+  assert.equal(explicitRoomPowers(shorthandOfficialMod, ['1000000086']).canAssignRoomAdmin, true);
+  assert.equal(explicitRoomPowers(shorthandOfficialMod, ['room_1000000086']).canAssignRoomAdmin, true);
 });

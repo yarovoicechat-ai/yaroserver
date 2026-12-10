@@ -946,13 +946,19 @@ export const removeRoomAdmin = async (req: AuthRequest, res: Response) => {
       { channelName: `room_${rawRoomId}` },
       { roomId: rawRoomId },
       { roomId: roomId },
+      { customDisplayId: rawRoomId },
+      { customDisplayId: roomId },
       { uniqueId: rawRoomId },
       { uniqueId: roomId },
+      { legacyId: rawRoomId },
+      { legacyId: roomId },
     ];
     if (mongoose.Types.ObjectId.isValid(rawRoomId)) roomLookup.push({ _id: rawRoomId });
     if (mongoose.Types.ObjectId.isValid(roomId)) roomLookup.push({ _id: roomId });
 
-    const roomDoc: any = await Room.findOne({ $or: roomLookup }).select('ownerId channelName roomId').lean();
+    const roomDoc: any = await Room.findOne({ $or: roomLookup })
+      .select('ownerId channelName roomId customDisplayId uniqueId legacyId')
+      .lean();
     const state = await getVoiceRoomState(roomId);
     const roomOwnerIdStr = String(
       roomDoc?.ownerId || state?.hostUser?.userId || state?.seats?.[0]?.user?.userId || ''
@@ -966,9 +972,14 @@ export const removeRoomAdmin = async (req: AuthRequest, res: Response) => {
     const roomTargets = [
       roomId,
       rawRoomId,
+      normalizeRoomId(rawRoomId),
       roomOwnerIdStr,
       String(roomDoc?._id || ''),
       String(roomDoc?.roomId || ''),
+      String(roomDoc?.channelName || ''),
+      String(roomDoc?.customDisplayId || ''),
+      String(roomDoc?.uniqueId || ''),
+      String(roomDoc?.legacyId || ''),
     ].filter(Boolean);
     const powers = (authId || authNumId) ? await getUserOfficialPowers(authNumId || authId, roomTargets) : null;
     const canAssignAdmins = isOwner || Boolean(powers?.isGlobalRoomManager || powers?.isFullPower || powers?.canAssignRoomAdmin);
@@ -988,15 +999,23 @@ export const removeRoomAdmin = async (req: AuthRequest, res: Response) => {
 
     const io = getIOOptional();
     if (io) {
+      const modPayload = {
+        roomId,
+        admins: state.admins,
+        bannedChatUsers: state.bannedChatUsers || [],
+        mutedUsers: state.mutedUsers || [],
+      };
       io.to(`voice_room_channel:${roomId}`).emit('voice_room:admin_updated', {
         roomId,
         admins: state.admins,
       });
+      io.to(`voice_room_channel:${roomId}`).emit('voice_room:moderation_state', modPayload);
       if (rawRoomId !== roomId) {
         io.to(`voice_room_channel:${rawRoomId}`).emit('voice_room:admin_updated', {
           roomId,
           admins: state.admins,
         });
+        io.to(`voice_room_channel:${rawRoomId}`).emit('voice_room:moderation_state', modPayload);
       }
     }
 

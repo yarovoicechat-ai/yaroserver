@@ -65,7 +65,9 @@ export interface VoiceRoomState {
   pendingLiveRequests?: Record<string, any>;
   admins?: string[];
   bannedChatUsers?: string[];
+  bannedChatBy?: Record<string, 'official' | 'owner' | 'admin'>;
   mutedUsers?: string[];
+  mutedBy?: Record<string, 'official' | 'owner' | 'admin'>;
   stealthSockets?: Record<string, string>;
   updatedAt: number;
 }
@@ -171,6 +173,140 @@ const isGlobalRoomManagerSocket = async (
   return isGlobalRoomManagerId(userId, targetRoomIds);
 };
 
+const getRoomDocumentForScope = async (roomId: string, rawRoomId: string): Promise<any | null> => {
+  try {
+    const cleanRaw = String(rawRoomId || '').trim();
+    const norm = normalizeRoomId(roomId);
+    const orConds: any[] = [
+      { channelName: norm },
+      { channelName: cleanRaw },
+      { roomId: norm },
+      { roomId: cleanRaw },
+      { customDisplayId: norm },
+      { customDisplayId: cleanRaw },
+      { uniqueId: norm },
+      { uniqueId: cleanRaw },
+      { legacyId: norm },
+      { legacyId: cleanRaw },
+    ];
+    if (Types.ObjectId.isValid(cleanRaw)) orConds.push({ _id: cleanRaw });
+    if (Types.ObjectId.isValid(norm)) orConds.push({ _id: norm });
+    return await Room.findOne({ $or: orConds })
+      .select('_id ownerId channelName roomId customDisplayId uniqueId legacyId')
+      .lean();
+  } catch {
+    return null;
+  }
+};
+
+const collectRoomScopeTargets = (
+  state: VoiceRoomState | null | undefined,
+  roomId: string,
+  rawRoomId: string,
+  roomDoc?: any,
+): string[] => Array.from(new Set([
+  roomId,
+  rawRoomId,
+  normalizeRoomId(rawRoomId),
+  String(state?.hostUser?.userId || ''),
+  String(state?.seats?.[0]?.user?.userId || ''),
+  String(roomDoc?._id || ''),
+  String(roomDoc?.roomId || ''),
+  String(roomDoc?.channelName || ''),
+  String(roomDoc?.customDisplayId || ''),
+  String(roomDoc?.uniqueId || ''),
+  String(roomDoc?.legacyId || ''),
+  String(roomDoc?.ownerId || ''),
+].map((v) => String(v || '').trim()).filter(Boolean)));
+
+const getActorOfficialCapabilities = async (
+  socket: AuthenticatedSocket,
+  state: VoiceRoomState,
+  roomId: string,
+  rawRoomId: string,
+  roomDoc?: any,
+) => {
+  const doc = roomDoc !== undefined ? roomDoc : await getRoomDocumentForScope(roomId, rawRoomId);
+  const roomTargets = collectRoomScopeTargets(state, roomId, rawRoomId, doc);
+  const socketUser: any = socket.user || {};
+  const actorId = String(socketUser.userId || socketUser._id || socketUser.id || '').trim();
+  const powers = actorId ? await getUserOfficialPowers(actorId, roomTargets) : null;
+  const globalPowers = actorId ? await getUserOfficialPowers(actorId) : null;
+  const hasAnyOfficialPower = Boolean(
+    globalPowers?.isFullPower ||
+    globalPowers?.isGlobalRoomManager ||
+    globalPowers?.canAssignRoomAdmin ||
+    globalPowers?.canManageAdmins ||
+    globalPowers?.canMuteAnyUser ||
+    globalPowers?.canKickAnyUser ||
+    globalPowers?.canBanUser ||
+    globalPowers?.canBanRoom ||
+    globalPowers?.canLockAnySeat ||
+    globalPowers?.canGhostEntry ||
+    globalPowers?.canBypassRoomLock
+  );
+  const isOfficialManager = Boolean(powers?.isFullPower || powers?.isGlobalRoomManager);
+  const canMute = Boolean(isOfficialManager || powers?.canMuteAnyUser);
+  const canChatBan = Boolean(isOfficialManager || powers?.canBanUser || powers?.canMuteAnyUser);
+  const canKick = Boolean(isOfficialManager || powers?.canKickAnyUser);
+  const canLockSeat = Boolean(isOfficialManager || powers?.canLockAnySeat);
+  const canAssignAdmin = Boolean(isOfficialManager || powers?.canAssignRoomAdmin);
+  const canCoHost = Boolean(
+    isOfficialManager ||
+    canLockSeat ||
+    canAssignAdmin ||
+    canKick ||
+    canMute ||
+    canChatBan ||
+    powers?.canBanRoom ||
+    hasAnyOfficialPower
+  );
+  return {
+    doc,
+    roomTargets,
+    powers,
+    isOfficialManager,
+    canMute,
+    canChatBan,
+    canKick,
+    canLockSeat,
+    canAssignAdmin,
+    canCoHost,
+    hasFullPower: Boolean(powers?.isFullPower),
+  };
+};
+
+const isRoomOwnerTarget = (
+  state: VoiceRoomState,
+  roomId: string,
+  targetUserId: string,
+  roomDoc?: any,
+): boolean => {
+  const normTarget = normalizeRoomId(targetUserId);
+  const ownerCandidates = [
+    state?.seats?.[0]?.user?.userId,
+    state?.hostUser?.userId,
+    roomDoc?.ownerId,
+    roomId,
+  ].filter(Boolean).map((v) => String(v));
+  return ownerCandidates.some((c) => c === targetUserId || normalizeRoomId(c) === normTarget);
+};
+
+const hasMatchingUserId = (list: unknown, targetUserId: string): boolean => {
+  if (!Array.isArray(list)) return false;
+  const normTarget = normalizeRoomId(targetUserId);
+  return list.some((entry) => {
+    const clean = String(entry || '').trim();
+    return clean === targetUserId || (normTarget && normalizeRoomId(clean) === normTarget);
+  });
+};
+
+const removeMatchingUserId = (list: unknown, targetUserId: string): string[] => {
+  if (!Array.isArray(list)) return [];
+  const normTarget = normalizeRoomId(targetUserId);
+  return list.map(String).filter((entry) => entry !== targetUserId && normalizeRoomId(entry) !== normTarget);
+};
+
 const isRoomOwnerSocket = async (
   socket: AuthenticatedSocket,
   roomId: string,
@@ -213,7 +349,8 @@ const canModerateRoom = async (
   capability?: keyof ReturnType<typeof explicitRoomPowers>,
 ): Promise<boolean> => {
   const socketUser: any = socket.user || {};
-  const roomTargets = [roomId, rawRoomId, String(state?.hostUser?.userId || ''), String(state?.seats?.[0]?.user?.userId || '')].filter(Boolean);
+  const doc = await getRoomDocumentForScope(roomId, rawRoomId);
+  const roomTargets = collectRoomScopeTargets(state, roomId, rawRoomId, doc);
   if (await isGlobalRoomManagerSocket(socket, roomTargets)) return true;
   const userPowers = await getUserOfficialPowers(String(socketUser.userId || socketUser._id || socketUser.id || ''), roomTargets);
   if (userPowers?.isFullPower) return true;
@@ -747,8 +884,13 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const joinScopeCandidates = [
         roomId,
         rawRoomId,
+        normalizedRawRoomId,
         String(roomDocument?._id || ""),
+        String((roomDocument as any)?.roomId || ""),
         String(roomDocument?.channelName || ""),
+        String((roomDocument as any)?.customDisplayId || ""),
+        String((roomDocument as any)?.uniqueId || ""),
+        String((roomDocument as any)?.legacyId || ""),
         String(roomDocument?.ownerId || ""),
       ].filter(Boolean);
       const joinScopedPowers = await getUserOfficialPowers(
@@ -1039,13 +1181,14 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       let refreshedMemberSeatIndex: number | null = null;
       if (authorizedHost) {
         state.hostUser = userData;
-        // BUG #1: Ensure Room Owner automatically occupies mic seat 0
+        // BUG #1: Ensure Room Owner automatically occupies mic seat 0 (preserving any active mute lock)
+        const ownerForceMuted = hasMatchingUserId(state.mutedUsers, String(userData.userId));
         state.seats[0] = {
           ...state.seats[0],
           seatIndex: 0,
           isHost: true,
           user: userData,
-          isMuted: false,
+          isMuted: Boolean(ownerForceMuted || state.seats[0]?.isMuted && state.seats[0]?.user && String(state.seats[0]?.user?.userId) === String(userData.userId)),
           isLocked: false,
         };
         // Vacate owner from any other seat in this room to prevent duplicates
@@ -1113,24 +1256,30 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
       (socket as any).voiceUser = userData;
 
-      // On fresh room join, clear any leftover admin mute for this user so they do not stay permanently muted.
-      // Preserve explicit mute state across resyncs / brief reconnects.
-      if (!wasOnline && !data?.resync) {
-        state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== String(userData.userId));
+      // Owner / Official mute lock persists across reconnects until explicitly unmuted.
+      // Only ensure users NOT in mutedUsers do not retain stale seat mute if unmuted earlier.
+      const isForceMutedUser = hasMatchingUserId(state.mutedUsers, String(userData.userId));
+      if (isForceMutedUser) {
         state.seats = state.seats.map((seat) =>
           String(seat.user?.userId || '') === String(userData.userId)
-            ? { ...seat, isMuted: false }
+            ? { ...seat, isMuted: true }
             : seat,
         );
       }
 
+      const mutedByOfficial = state.mutedBy?.[String(userData.userId)] === 'official';
+      const bannedChatByOfficial = state.bannedChatBy?.[String(userData.userId)] === 'official';
       if (scopedPowers?.hasRoomImmunity || isGlobalManager) {
-        state.bannedChatUsers = (state.bannedChatUsers || []).filter((id) => String(id) !== String(userData.userId));
-        state.seats = state.seats.map((seat) =>
-          String(seat.user?.userId || '') === String(userData.userId)
-            ? { ...seat, isMuted: false, isLocked: false }
-            : seat,
-        );
+        if (!bannedChatByOfficial) {
+          state.bannedChatUsers = removeMatchingUserId(state.bannedChatUsers, String(userData.userId));
+        }
+        if (!mutedByOfficial && !isForceMutedUser) {
+          state.seats = state.seats.map((seat) =>
+            String(seat.user?.userId || '') === String(userData.userId)
+              ? { ...seat, isMuted: false, isLocked: false }
+              : seat,
+          );
+        }
       }
 
       await saveVoiceRoomState(state);
@@ -1162,6 +1311,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         admins: state.admins,
         bannedChatUsers: state.bannedChatUsers,
         mutedUsers: state.mutedUsers,
+        mutedBy: state.mutedBy || {},
+        scopedOfficialPowers: joinScopedPowers || null,
       });
 
       if (ownerSeatUpdated || refreshedMemberSeatIndex !== null || prunedSeats.length > 0) {
@@ -1506,16 +1657,31 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const state = await getVoiceRoomState(roomId);
       const senderId = String((socket as any).voiceUser?.userId || user?.userId || '');
       if (normalizeRoomId(String((socket as any).voiceRoomId || '')) !== roomId ||
-          !state.onlineUsers?.[senderId]) {
+          (!state.onlineUsers?.[senderId] && !state.stealthSockets?.[senderId])) {
         socket.emit('voice_room:error', { message: 'Join this room before inviting a user' });
+        return;
+      }
+      const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+      const isAuthorizedInvite = Boolean(
+        actorCaps.canCoHost ||
+        actorCaps.canLockSeat ||
+        (await isRoomOwnerSocket(socket, roomId, rawRoomId)) ||
+        (state.admins || []).some((id) => getSocketUserIds(socket).includes(String(id)))
+      );
+      if (!isAuthorizedInvite) {
+        socket.emit('voice_room:error', { message: 'Only moderators or official managers can invite users to seats' });
         return;
       }
       const target = Object.values(state.onlineUsers || {}).find((person: any) =>
         [person.userId, person.id, person._id].some(id => String(id || '') === targetUserId));
       if (!target || !Number.isInteger(seatIndex) || seatIndex < 1 ||
-          !state.seats[seatIndex] || state.seats[seatIndex].user || state.seats[seatIndex].isLocked) {
+          !state.seats[seatIndex] || state.seats[seatIndex].user || (state.seats[seatIndex].isLocked && !actorCaps.canCoHost)) {
         socket.emit('voice_room:error', { message: 'User or seat is no longer available' });
         return;
+      }
+      if (state.seats[seatIndex].isLocked && actorCaps.canCoHost) {
+        state.seats[seatIndex].isLocked = false;
+        await saveVoiceRoomState(state);
       }
 
       const senderName = user?.name || (socket as any).voiceUser?.name || 'Room Host';
@@ -1562,17 +1728,22 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
       await withRoomSeatLock(roomId, async () => {
       const state = await getVoiceRoomState(roomId);
+      const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
 
       if (seatIndex >= state.seats.length) {
         socket.emit("voice_room:error", { message: "Invalid seat number" });
         return;
       }
-      if (seatIndex === 0 && normalizeRoomId(String(user?.userId || '')) !== roomId) {
+      if (seatIndex === 0 && normalizeRoomId(String(user?.userId || '')) !== roomId && !(actorCaps.canCoHost && !state.seats[0]?.user)) {
         socket.emit("voice_room:error", { message: "Only the room host can use the host seat" });
         return;
       }
+      if (state.seats[seatIndex]?.isLocked && actorCaps.canCoHost && (seatIndex === 1 || actorCaps.canLockSeat)) {
+        state.seats[seatIndex].isLocked = false;
+      }
 
-      const allocation = allocateRoomSeat(state, seatIndex, userData, seatIndex !== 0);
+      const isSelfForceMuted = hasMatchingUserId(state.mutedUsers, String(userData?.userId || ''));
+      const allocation = allocateRoomSeat(state, seatIndex, userData, seatIndex !== 0 || isSelfForceMuted);
       state.seats = allocation.state.seats;
 
       await saveVoiceRoomState(state);
@@ -1690,46 +1861,77 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         id === String((targetSeat.user as any)?._id) ||
         id === String((targetSeat.user as any)?.id)
       ));
-      const isModerator = await canModerateRoom(socket, state, roomId, rawRoomId, 'canMuteAnyUser');
+      const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+      const isActorOwner = await isRoomOwnerSocket(socket, roomId, rawRoomId);
+      const isActorAdmin = (state.admins || []).some((id) => actorIds.includes(String(id)));
+      const isActorOfficial = Boolean(actorCaps.canMute);
+      const isModerator = Boolean(isActorOfficial || isActorOwner || isActorAdmin);
       if (!targetSeat || (!isOwnSeat && !isModerator)) {
         socket.emit("voice_room:error", { message: "You cannot change this seat's microphone state" });
         return;
       }
 
       const targetUserId = String(targetSeat.user?.userId || "");
-      const isProtectedManager = targetUserId ? await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId]) : false;
-      if (isProtectedManager && !isOwnSeat && Boolean(data.isMuted)) {
+      const isTargetProtected = targetUserId
+        ? await isProtectedRoomUserId(targetUserId, actorCaps.roomTargets)
+        : false;
+      const isTargetRoomOwner = targetUserId
+        ? isRoomOwnerTarget(state, roomId, targetUserId, actorCaps.doc)
+        : seatIndex === 0;
+      if (!isOwnSeat && !isActorOfficial && isTargetProtected && Boolean(data.isMuted)) {
         socket.emit("voice_room:error", { message: "Global room managers cannot be muted by other room users" });
         return;
       }
-      let nextMuted: boolean;
-      if (isModerator) {
-        nextMuted = Boolean(data.isMuted);
-        if (!nextMuted) {
-          // Moderator explicitly unmuting this user
-          state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== targetUserId);
-        } else if (targetUserId && !isProtectedManager) {
-          // Moderator explicitly muting this user
-          if (!state.mutedUsers) state.mutedUsers = [];
-          if (!state.mutedUsers.includes(targetUserId)) {
-            state.mutedUsers.push(targetUserId);
-          }
+      if (!isOwnSeat && !isActorOfficial && isTargetRoomOwner) {
+        socket.emit("voice_room:error", { message: "Only official power holders can moderate the room owner" });
+        return;
+      }
+
+      const requestedMute = Boolean(data.isMuted);
+      const isCurrentlyForceMuted = Boolean(targetUserId && hasMatchingUserId(state.mutedUsers, targetUserId));
+      const mutedByRole = state.mutedBy?.[targetUserId] || state.mutedBy?.[normalizeRoomId(targetUserId)] || 'owner';
+      if (!requestedMute && isCurrentlyForceMuted) {
+        if (mutedByRole === 'official' && !isActorOfficial) {
+          socket.emit("voice_room:error", { message: "You were muted by an official moderator and cannot unmute yourself" });
+          return;
         }
-      } else {
-        // User toggling their own mic
-        const isForceMuted = Boolean(!isProtectedManager && targetUserId && state.mutedUsers?.includes(targetUserId));
-        if (isForceMuted && !data.isMuted) {
+        if (mutedByRole === 'owner' && !isActorOfficial && !isActorOwner) {
+          socket.emit("voice_room:error", { message: "You were muted by the room owner. Wait until the owner unmutes you." });
+          return;
+        }
+        if (mutedByRole === 'admin' && isOwnSeat && !isActorOfficial && !isActorOwner) {
           socket.emit("voice_room:error", { message: "You were muted by the room host/admin" });
           return;
         }
-        nextMuted = Boolean(data.isMuted);
+      }
+
+      let nextMuted: boolean;
+      if (isModerator && (!isOwnSeat || requestedMute || actorCaps.canMute || isActorOwner)) {
+        nextMuted = requestedMute;
+        if (!nextMuted) {
+          state.mutedUsers = removeMatchingUserId(state.mutedUsers, targetUserId);
+          if (state.mutedBy) {
+            delete state.mutedBy[targetUserId];
+            delete state.mutedBy[normalizeRoomId(targetUserId)];
+          }
+        } else if (targetUserId && !isOwnSeat) {
+          if (!state.mutedUsers) state.mutedUsers = [];
+          if (!hasMatchingUserId(state.mutedUsers, targetUserId)) {
+            state.mutedUsers.push(targetUserId);
+          }
+          if (!state.mutedBy) state.mutedBy = {};
+          state.mutedBy[targetUserId] = isActorOfficial ? 'official' : (isActorOwner ? 'owner' : 'admin');
+        }
+      } else {
+        if (isCurrentlyForceMuted && !requestedMute) {
+          socket.emit("voice_room:error", { message: "You were muted by the room owner/admin" });
+          return;
+        }
+        nextMuted = requestedMute;
       }
 
       state.seats[seatIndex].isMuted = nextMuted;
-      if (isProtectedManager && isOwnSeat && !nextMuted) {
-        state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== targetUserId);
-        state.bannedChatUsers = (state.bannedChatUsers || []).filter((id) => String(id) !== targetUserId);
-      }
+      if (!state.mutedBy) state.mutedBy = {};
       await saveVoiceRoomState(state);
 
       const mutePayload = {
@@ -1749,13 +1951,16 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           tracker.unseatedSince = null;
         }
       }
-      if (isModerator || (isProtectedManager && isOwnSeat && !nextMuted)) {
+      if (!isOwnSeat || !nextMuted) {
         io.to(socketRoomChannel).emit("voice_room:moderation_state", {
           roomId,
           admins: state.admins || [],
           bannedChatUsers: state.bannedChatUsers || [],
           mutedUsers: state.mutedUsers || [],
         });
+        if (!isOwnSeat && targetUserId) {
+          io.to(socketRoomChannel).emit("voice_room:force_mute", { roomId, targetUserId, isMuted: nextMuted });
+        }
       }
       if (rawRoomId !== roomId) {
         io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_muted", mutePayload);
@@ -1775,7 +1980,16 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const roomId = resolveSocketRoomId(socket, rawRoomId);
 
       const state = await getVoiceRoomState(roomId);
-      if (!(await canModerateRoom(socket, state, roomId, rawRoomId, 'canLockAnySeat'))) {
+      const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+      const isActorOwner = await isRoomOwnerSocket(socket, roomId, rawRoomId);
+      const isActorAdmin = (state.admins || []).some((id) => getSocketUserIds(socket).includes(String(id)));
+      const canLockTargetSeat = Boolean(
+        actorCaps.canLockSeat ||
+        (seatIndex === 1 && actorCaps.canCoHost) ||
+        isActorOwner ||
+        isActorAdmin
+      );
+      if (!canLockTargetSeat) {
         socket.emit("voice_room:error", {
           message: "Only the room owner is authorized to lock/unlock seats",
           code: "UNAUTHORIZED_LOCK",
@@ -1788,7 +2002,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       if (state.seats[seatIndex]) {
         const isLocked = Boolean(data.isLocked);
         const seatedUserId = String(state.seats[seatIndex].user?.userId || '');
-        if (isLocked && seatedUserId && (await isProtectedRoomUserId(seatedUserId, [roomId, rawRoomId]))) {
+        if (isLocked && seatedUserId && !actorCaps.canLockSeat && !(seatIndex === 1 && actorCaps.canCoHost) && (await isProtectedRoomUserId(seatedUserId, actorCaps.roomTargets))) {
           socket.emit("voice_room:error", { message: "Protected official power holders cannot be removed or locked out of a seat" });
           return;
         }
@@ -1988,7 +2202,12 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
       await withRoomSeatLock(roomId, async () => {
       const state = await getVoiceRoomState(roomId);
-      if (!(await canModerateRoom(socket, state, roomId, rawRoomId))) {
+      const reqActorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+      const canDecideSeatRequest = Boolean(
+        reqActorCaps.canCoHost ||
+        (await canModerateRoom(socket, state, roomId, rawRoomId))
+      );
+      if (!canDecideSeatRequest) {
         socket.emit("voice_room:error", {
           message: "Only the room owner or an authorized room moderator can decide seat requests",
           code: "UNAUTHORIZED_DECISION",
@@ -2068,6 +2287,90 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     }
   });
 
+  // Assign or remove Co-Host (Seat 1) by Room Owner or Official Power ID across all rooms
+  socket.on("voice_room:assign_cohost", async (data: { roomId: string; targetUserId?: string; seatIndex?: number }) => {
+    try {
+      const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
+      if (!rawRoomId) return;
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
+      const seatIndex = Number.isInteger(Number(data?.seatIndex)) && Number(data?.seatIndex) >= 1 ? Number(data?.seatIndex) : 1;
+      const requestedTargetId = String(data?.targetUserId || (user as any)?.userId || (user as any)?._id || (user as any)?.id || "").trim();
+      if (!requestedTargetId) return;
+
+      await withRoomSeatLock(roomId, async () => {
+        const state = await getVoiceRoomState(roomId);
+        const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+        const isActorOwner = await isRoomOwnerSocket(socket, roomId, rawRoomId);
+        if (!actorCaps.canCoHost && !isActorOwner) {
+          socket.emit("voice_room:error", { message: "Only the room owner or an official ID can manage co-host seats" });
+          return;
+        }
+        if (seatIndex >= state.seats.length) {
+          socket.emit("voice_room:error", { message: "Invalid co-host seat index" });
+          return;
+        }
+
+        const targetUserId = resolveRoomUserId(state, requestedTargetId);
+        const currentCoHostSeat = state.seats[seatIndex];
+        const currentCoHostId = String(currentCoHostSeat?.user?.userId || "");
+        const socketRoomChannel = `voice_room_channel:${roomId}`;
+
+        // Toggle off if the same user is already occupying Co-Host seat
+        if (currentCoHostId && (currentCoHostId === targetUserId || normalizeRoomId(currentCoHostId) === normalizeRoomId(targetUserId))) {
+          state.seats[seatIndex] = {
+            ...currentCoHostSeat,
+            user: null,
+            isMuted: true,
+          };
+          await saveVoiceRoomState(state);
+          const payload = { roomId, seatIndex, user: null, seats: state.seats };
+          io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:seat_updated", payload);
+          io.to(socketRoomChannel).emit("voice_room:moved_to_audience", { roomId, targetUserId: currentCoHostId, seatIndex });
+          io.to(socketRoomChannel).emit("voice_room:force_mute", { roomId, targetUserId: currentCoHostId, isMuted: true });
+          return;
+        }
+
+        const onlineMember = Object.values(state.onlineUsers || {}).find((person: any) =>
+          [person?.userId, person?.id, person?._id].some((id) => String(id || "") === targetUserId || normalizeRoomId(String(id || "")) === normalizeRoomId(targetUserId))
+        );
+        const seatedMember = state.seats.find((seat) =>
+          seat?.user && [seat.user.userId, (seat.user as any).id, (seat.user as any)._id].some((id) =>
+            String(id || "") === targetUserId || normalizeRoomId(String(id || "")) === normalizeRoomId(targetUserId)
+          )
+        )?.user;
+        const targetUserData = onlineMember || seatedMember || (await getCanonicalRoomUser({ userId: targetUserId, id: requestedTargetId }));
+        if (!targetUserData?.userId || targetUserData.userId === "guest") {
+          socket.emit("voice_room:error", { message: "Target user not found in room" });
+          return;
+        }
+
+        if (state.seats[seatIndex].isLocked) {
+          state.seats[seatIndex].isLocked = false;
+        }
+        const displacedUserId = currentCoHostSeat?.user?.userId ? String(currentCoHostSeat.user.userId) : "";
+        const isForceMuted = hasMatchingUserId(state.mutedUsers, String(targetUserData.userId));
+        const allocation = allocateRoomSeat(state, seatIndex, targetUserData, Boolean(isForceMuted));
+        state.seats = allocation.state.seats;
+        await saveVoiceRoomState(state);
+
+        const updatePayload = {
+          roomId,
+          seatIndex,
+          user: targetUserData,
+          seats: state.seats,
+        };
+        io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:seat_updated", updatePayload);
+        if (displacedUserId && displacedUserId !== String(targetUserData.userId)) {
+          io.to(socketRoomChannel).emit("voice_room:moved_to_audience", { roomId, targetUserId: displacedUserId, seatIndex });
+          io.to(socketRoomChannel).emit("voice_room:force_mute", { roomId, targetUserId: displacedUserId, isMuted: true });
+        }
+      });
+    } catch (err: any) {
+      console.error("[VoiceRoom] Assign co-host error:", err);
+      socket.emit("voice_room:error", { message: err?.message || "Could not assign co-host seat" });
+    }
+  });
+
   // Room-level owner/admin controls are persisted in the room's Redis state.
   socket.on("voice_room:toggle_admin", async (data: { roomId: string; targetUserId: string }) => {
     try {
@@ -2077,27 +2380,21 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const roomId = normalizeRoomId(rawRoomId);
       const state = await getVoiceRoomState(roomId);
       const targetUserId = resolveRoomUserId(state, requestedTargetUserId);
-      const actorUserId = String((socket.user as any)?.userId || (socket.user as any)?._id || (socket.user as any)?.id || "").trim();
-      const roomTargets = [
-        roomId,
-        rawRoomId,
-        String(state?.hostUser?.userId || ""),
-        String(state?.seats?.[0]?.user?.userId || ""),
-      ].filter(Boolean);
-      const actorPowers = actorUserId ? await getUserOfficialPowers(actorUserId, roomTargets) : null;
+      const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
       const canAssignAdmins =
         (await isRoomOwnerSocket(socket, roomId, rawRoomId)) ||
-        (await isGlobalRoomManagerSocket(socket, roomTargets)) ||
-        Boolean(actorPowers?.canAssignRoomAdmin || actorPowers?.isFullPower);
+        actorCaps.isOfficialManager ||
+        actorCaps.canAssignAdmin ||
+        actorCaps.hasFullPower;
       if (!canAssignAdmins) {
         socket.emit("voice_room:error", { message: "Only the room owner or authorized officials can assign room admins" });
         return;
       }
-      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
+      if (!actorCaps.isOfficialManager && (await isProtectedRoomUserId(targetUserId, actorCaps.roomTargets))) {
         socket.emit("voice_room:error", { message: "Global room manager access cannot be changed from a room" });
         return;
       }
-      if (targetUserId === String(state.seats[0]?.user?.userId || "") || normalizeRoomId(targetUserId) === roomId) {
+      if (!actorCaps.isOfficialManager && !actorCaps.canAssignAdmin && isRoomOwnerTarget(state, roomId, targetUserId, actorCaps.doc)) {
         socket.emit("voice_room:error", { message: "The room owner cannot be changed as an admin" });
         return;
       }
@@ -2107,12 +2404,16 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       else currentAdmins.add(targetUserId);
       state.admins = Array.from(currentAdmins);
       await saveVoiceRoomState(state);
-      io.to(`voice_room_channel:${roomId}`).emit("voice_room:moderation_state", {
+      const modPayload = {
         roomId,
         admins: state.admins,
         bannedChatUsers: state.bannedChatUsers || [],
         mutedUsers: state.mutedUsers || [],
-      });
+      };
+      io.to(`voice_room_channel:${roomId}`).emit("voice_room:moderation_state", modPayload);
+      if (rawRoomId !== roomId) {
+        io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:moderation_state", modPayload);
+      }
     } catch (err: any) {
       console.error("[VoiceRoom] Admin assignment error:", err);
       socket.emit("voice_room:error", { message: "Could not update room admin" });
@@ -2127,30 +2428,51 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const roomId = normalizeRoomId(rawRoomId);
       const state = await getVoiceRoomState(roomId);
       const targetUserId = resolveRoomUserId(state, requestedTargetUserId);
-      if (!(await canModerateRoom(socket, state, roomId, rawRoomId, 'canMuteAnyUser'))) {
+      const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+      const actorIds = getSocketUserIds(socket);
+      const isActorOwner = await isRoomOwnerSocket(socket, roomId, rawRoomId);
+      const isActorAdmin = (state.admins || []).some((id) => actorIds.includes(String(id)));
+      const isActorOfficial = Boolean(actorCaps.canChatBan);
+      if (!isActorOfficial && !isActorOwner && !isActorAdmin) {
         socket.emit("voice_room:error", { message: "Only room admins can manage chat access" });
         return;
       }
-      if (targetUserId === String(state.seats[0]?.user?.userId || "") || normalizeRoomId(targetUserId) === roomId) {
-        socket.emit("voice_room:error", { message: "The room owner cannot be banned from chat" });
+      if (!isActorOfficial && isRoomOwnerTarget(state, roomId, targetUserId, actorCaps.doc)) {
+        socket.emit("voice_room:error", { message: "Only official power holders can ban the room owner from chat" });
         return;
       }
-      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
+      if (!isActorOfficial && (await isProtectedRoomUserId(targetUserId, actorCaps.roomTargets))) {
         socket.emit("voice_room:error", { message: "Protected official power holders cannot be banned from chat" });
         return;
       }
 
       const banned = new Set((state.bannedChatUsers || []).map(String));
-      if (banned.has(targetUserId)) banned.delete(targetUserId);
-      else banned.add(targetUserId);
-      state.bannedChatUsers = Array.from(banned);
+      if (!state.bannedChatBy) state.bannedChatBy = {};
+      if (hasMatchingUserId(state.bannedChatUsers, targetUserId)) {
+        const lockedBy = state.bannedChatBy[targetUserId] || state.bannedChatBy[normalizeRoomId(targetUserId)] || 'owner';
+        if (lockedBy === 'official' && !isActorOfficial) {
+          socket.emit("voice_room:error", { message: "Only an official power holder can unban this user's chat" });
+          return;
+        }
+        state.bannedChatUsers = removeMatchingUserId(state.bannedChatUsers, targetUserId);
+        delete state.bannedChatBy[targetUserId];
+        delete state.bannedChatBy[normalizeRoomId(targetUserId)];
+      } else {
+        banned.add(targetUserId);
+        state.bannedChatUsers = Array.from(banned);
+        state.bannedChatBy[targetUserId] = isActorOfficial ? 'official' : (isActorOwner ? 'owner' : 'admin');
+      }
       await saveVoiceRoomState(state);
-      io.to(`voice_room_channel:${roomId}`).emit("voice_room:moderation_state", {
+      const modPayload = {
         roomId,
         admins: state.admins || [],
         bannedChatUsers: state.bannedChatUsers,
         mutedUsers: state.mutedUsers || [],
-      });
+      };
+      io.to(`voice_room_channel:${roomId}`).emit("voice_room:moderation_state", modPayload);
+      if (rawRoomId !== roomId) {
+        io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:moderation_state", modPayload);
+      }
     } catch (err: any) {
       console.error("[VoiceRoom] Chat moderation error:", err);
       socket.emit("voice_room:error", { message: "Could not update chat access" });
@@ -2165,46 +2487,75 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const roomId = normalizeRoomId(rawRoomId);
       const state = await getVoiceRoomState(roomId);
       const targetUserId = resolveRoomUserId(state, requestedTargetUserId);
-      if (!(await canModerateRoom(socket, state, roomId, rawRoomId, 'canMuteAnyUser'))) {
+      const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+      const actorIds = getSocketUserIds(socket);
+      const isActorOwner = await isRoomOwnerSocket(socket, roomId, rawRoomId);
+      const isActorAdmin = (state.admins || []).some((id) => actorIds.includes(String(id)));
+      const isActorOfficial = Boolean(actorCaps.canMute);
+      if (!isActorOfficial && !isActorOwner && !isActorAdmin) {
         socket.emit("voice_room:error", { message: "Only room admins can mute a user's microphone" });
         return;
       }
-      if (targetUserId === String(state.seats[0]?.user?.userId || "") || normalizeRoomId(targetUserId) === roomId) {
-        socket.emit("voice_room:error", { message: "The room owner cannot be muted by room moderation" });
+      if (!isActorOfficial && isRoomOwnerTarget(state, roomId, targetUserId, actorCaps.doc)) {
+        socket.emit("voice_room:error", { message: "Only official power holders can mute the room owner" });
         return;
       }
-      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
+      if (!isActorOfficial && (await isProtectedRoomUserId(targetUserId, actorCaps.roomTargets))) {
         socket.emit("voice_room:error", { message: "Protected official power holders cannot be muted" });
         return;
       }
 
-      const muted = new Set((state.mutedUsers || []).map(String));
+      const isCurrentlyMuted = hasMatchingUserId(state.mutedUsers, targetUserId);
       const isMuted = (data as any)?.isMuted !== undefined
         ? Boolean((data as any).isMuted)
-        : !muted.has(targetUserId);
-      if (isMuted) muted.add(targetUserId);
-      else muted.delete(targetUserId);
-      state.mutedUsers = Array.from(muted);
-      const targetSeat = state.seats.find((seat) => String(seat.user?.userId || "") === targetUserId);
+        : !isCurrentlyMuted;
+
+      if (!isMuted && isCurrentlyMuted) {
+        const lockedBy = state.mutedBy?.[targetUserId] || state.mutedBy?.[normalizeRoomId(targetUserId)] || 'owner';
+        if (lockedBy === 'official' && !isActorOfficial) {
+          socket.emit("voice_room:error", { message: "Only an official moderator can unmute this user" });
+          return;
+        }
+        if (lockedBy === 'owner' && !isActorOfficial && !isActorOwner) {
+          socket.emit("voice_room:error", { message: "Only the room owner can unmute this user" });
+          return;
+        }
+      }
+
+      if (!state.mutedBy) state.mutedBy = {};
+      if (isMuted) {
+        const nextSet = new Set((state.mutedUsers || []).map(String));
+        nextSet.add(targetUserId);
+        state.mutedUsers = Array.from(nextSet);
+        state.mutedBy[targetUserId] = isActorOfficial ? 'official' : (isActorOwner ? 'owner' : 'admin');
+      } else {
+        state.mutedUsers = removeMatchingUserId(state.mutedUsers, targetUserId);
+        delete state.mutedBy[targetUserId];
+        delete state.mutedBy[normalizeRoomId(targetUserId)];
+      }
+      const targetSeat = state.seats.find((seat) =>
+        String(seat.user?.userId || "") === targetUserId ||
+        normalizeRoomId(String(seat.user?.userId || "")) === normalizeRoomId(targetUserId)
+      );
       if (targetSeat) targetSeat.isMuted = isMuted;
       await saveVoiceRoomState(state);
 
       const roomChannel = `voice_room_channel:${roomId}`;
-      io.to(roomChannel).emit("voice_room:moderation_state", {
+      io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:moderation_state", {
         roomId,
         admins: state.admins || [],
         bannedChatUsers: state.bannedChatUsers || [],
         mutedUsers: state.mutedUsers,
       });
       if (targetSeat) {
-        io.to(roomChannel).emit("voice_room:seat_muted", {
+        io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:seat_muted", {
           roomId,
           seatIndex: targetSeat.seatIndex,
           isMuted,
           seats: state.seats,
         });
       }
-      io.to(roomChannel).emit("voice_room:force_mute", { roomId, targetUserId, isMuted });
+      io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:force_mute", { roomId, targetUserId, isMuted });
     } catch (err: any) {
       console.error("[VoiceRoom] User microphone moderation error:", err);
       socket.emit("voice_room:error", { message: "Could not update the user's microphone" });
@@ -2224,7 +2575,9 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
       const senderId = String((socket as any).voiceUser?.userId || user?.userId || "");
       const state = await getVoiceRoomState(roomId);
-      if (state.bannedChatUsers?.includes(senderId) && !(await isProtectedRoomUserId(senderId, [roomId, rawRoomId]))) {
+      const senderChatBanOfficial = state.bannedChatBy?.[senderId] === 'official' || state.bannedChatBy?.[normalizeRoomId(senderId)] === 'official';
+      const senderChatBanned = hasMatchingUserId(state.bannedChatUsers, senderId);
+      if (senderChatBanned && (senderChatBanOfficial || !(await isProtectedRoomUserId(senderId, [roomId, rawRoomId])))) {
         socket.emit("voice_room:error", {
           message: "You are currently muted from chat in this room.",
           code: "ROOM_CHAT_BANNED",
@@ -2677,7 +3030,12 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
       const state = await getVoiceRoomState(roomId);
       const targetUserId = resolveRoomUserId(state, requestedTargetUserId);
-      if (!(await canModerateRoom(socket, state, roomId, rawRoomId, 'canKickAnyUser'))) {
+      const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+      const actorIds = getSocketUserIds(socket);
+      const isActorOwner = await isRoomOwnerSocket(socket, roomId, rawRoomId);
+      const isActorAdmin = (state.admins || []).some((id) => actorIds.includes(String(id)));
+      const isActorOfficial = Boolean(actorCaps.canKick);
+      if (!isActorOfficial && !isActorOwner && !isActorAdmin) {
         socket.emit("voice_room:error", { message: "Only room admins can remove users from seats" });
         return;
       }
@@ -2685,12 +3043,12 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         socket.emit("voice_room:error", { message: "That user is not currently seated in this room" });
         return;
       }
-      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
+      if (!isActorOfficial && (await isProtectedRoomUserId(targetUserId, actorCaps.roomTargets))) {
         socket.emit("voice_room:error", { message: "Protected official power holders cannot be removed from seats" });
         return;
       }
-      if (targetUserId === String(state.seats[0]?.user?.userId || "") || normalizeRoomId(targetUserId) === roomId) {
-        socket.emit("voice_room:error", { message: "The room owner cannot be removed from the seat" });
+      if (!isActorOfficial && isRoomOwnerTarget(state, roomId, targetUserId, actorCaps.doc)) {
+        socket.emit("voice_room:error", { message: "Only official power holders can remove the room owner from the seat" });
         return;
       }
       let vacatedIdx = -1;
@@ -2749,7 +3107,12 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
       const state = await getVoiceRoomState(roomId);
       const targetUserId = resolveRoomUserId(state, requestedTargetUserId);
-      if (!(await canModerateRoom(socket, state, roomId, rawRoomId, 'canKickAnyUser'))) {
+      const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+      const actorIds = getSocketUserIds(socket);
+      const isActorOwner = await isRoomOwnerSocket(socket, roomId, rawRoomId);
+      const isActorAdmin = (state.admins || []).some((id) => actorIds.includes(String(id)));
+      const isActorOfficial = Boolean(actorCaps.canKick);
+      if (!isActorOfficial && !isActorOwner && !isActorAdmin) {
         socket.emit("voice_room:error", { message: "Only room admins can kick users" });
         return;
       }
@@ -2757,12 +3120,12 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         socket.emit("voice_room:error", { message: "That user is not currently in this room" });
         return;
       }
-      if (await isProtectedRoomUserId(targetUserId, [roomId, rawRoomId])) {
+      if (!isActorOfficial && (await isProtectedRoomUserId(targetUserId, actorCaps.roomTargets))) {
         socket.emit("voice_room:error", { message: "Protected official power holders cannot be kicked from rooms" });
         return;
       }
-      if (targetUserId === String(state.seats[0]?.user?.userId || "") || normalizeRoomId(targetUserId) === roomId) {
-        socket.emit("voice_room:error", { message: "The room owner cannot be kicked" });
+      if (!isActorOfficial && isRoomOwnerTarget(state, roomId, targetUserId, actorCaps.doc)) {
+        socket.emit("voice_room:error", { message: "Only official power holders can kick the room owner" });
         return;
       }
 
