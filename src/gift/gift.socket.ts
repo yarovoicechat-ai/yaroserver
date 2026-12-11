@@ -64,12 +64,15 @@ export const broadcastGiftSuccess = (params: BroadcastGiftParams) => {
     seatIndex: r.seatIndex !== undefined ? r.seatIndex : null,
   }));
 
+  const isGiftUrl = (v: any) =>
+    typeof v === 'string' && /^(?:https?:\/\/|\/uploads\/|uploads\/)/i.test(v.trim());
+
   const giftSummary = {
     id: String(gift._id || gift.id),
     name: gift.name,
     icon: gift.icon,
-    image: gift.image || (gift.icon?.startsWith('http') ? gift.icon : '') || gift.previewUrl || '',
-    giftImage: gift.image || (gift.icon?.startsWith('http') ? gift.icon : '') || gift.previewUrl || '',
+    image: gift.image || (isGiftUrl(gift.icon) ? gift.icon : '') || gift.previewUrl || '',
+    giftImage: gift.image || (isGiftUrl(gift.icon) ? gift.icon : '') || gift.previewUrl || '',
     giftIcon: gift.icon,
     animationUrl: gift.animationUrl || '',
     mediaType: gift.mediaType || 'image',
