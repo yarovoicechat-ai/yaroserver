@@ -7,13 +7,194 @@ import { Room } from '../models/room.model';
 import { getIOOptional } from '../sockets';
 import mongoose from 'mongoose';
 
-const FAMILY_USER_FIELDS = 'name userName avatar image level userId gender customDisplayId uniqueId';
+const FAMILY_USER_FIELDS =
+  'name userName avatar image level wealthLevel svipLevel userId gender customDisplayId uniqueId isOnline lastSeen';
+
+export const FAMILY_WEEKLY_EXP_CAP = 5000000;
+
+export const FAMILY_LEVEL_CONFIG: {
+  [level: number]: { name: string; expRequired: number; maxMembers: number; maxCoLeaders: number; perk: string };
+} = {
+  1: { name: 'Lv.1 Hearth Clan', expRequired: 0, maxMembers: 50, maxCoLeaders: 5, perk: 'Lv.1 Family Tag, Frame, Background & Medal' },
+  2: { name: 'Lv.2 Rising Clan', expRequired: 1000, maxMembers: 100, maxCoLeaders: 6, perk: '100 Member Capacity & 6 Co-Leader Slots' },
+  3: { name: 'Lv.3 Valor Clan', expRequired: 3000, maxMembers: 150, maxCoLeaders: 7, perk: '150 Member Capacity & 7 Co-Leader Slots' },
+  4: { name: 'Lv.4 Noble Clan', expRequired: 6000, maxMembers: 200, maxCoLeaders: 8, perk: '200 Member Capacity & 8 Co-Leader Slots' },
+  5: { name: 'Lv.5 Sapphire Dynasty', expRequired: 12000, maxMembers: 300, maxCoLeaders: 9, perk: 'Lv.5 Sapphire Identity Pack & 300 Members' },
+  6: { name: 'Lv.6 Emerald Order', expRequired: 22000, maxMembers: 400, maxCoLeaders: 10, perk: '400 Member Capacity & 10 Co-Leader Slots' },
+  7: { name: 'Lv.7 Crimson Guard', expRequired: 38000, maxMembers: 500, maxCoLeaders: 11, perk: '500 Member Capacity & 11 Co-Leader Slots' },
+  8: { name: 'Lv.8 Astral Union', expRequired: 60000, maxMembers: 600, maxCoLeaders: 12, perk: '600 Member Capacity & 12 Co-Leader Slots' },
+  9: { name: 'Lv.9 Amethyst Empire', expRequired: 95000, maxMembers: 750, maxCoLeaders: 13, perk: 'Lv.9 Violet Identity Pack & 750 Members' },
+  10: { name: 'Lv.10 Crown Legion', expRequired: 145000, maxMembers: 900, maxCoLeaders: 14, perk: '900 Member Capacity & 14 Co-Leader Slots' },
+  11: { name: 'Lv.11 Celestial Realm', expRequired: 215000, maxMembers: 1050, maxCoLeaders: 15, perk: '1,050 Member Capacity & 15 Co-Leader Slots' },
+  12: { name: 'Lv.12 Imperial Crest', expRequired: 310000, maxMembers: 1200, maxCoLeaders: 16, perk: '1,200 Member Capacity & 16 Co-Leader Slots' },
+  13: { name: 'Lv.13 Sovereign Flame', expRequired: 440000, maxMembers: 1350, maxCoLeaders: 18, perk: 'Lv.13 Sovereign Identity Pack & 1,350 Members' },
+  14: { name: 'Lv.14 Mythic Dominion', expRequired: 610000, maxMembers: 1500, maxCoLeaders: 20, perk: '1,500 Member Capacity & 20 Co-Leader Slots' },
+  15: { name: 'Lv.15 Eternal Glory', expRequired: 830000, maxMembers: 1650, maxCoLeaders: 22, perk: '1,650 Member Capacity & 22 Co-Leader Slots' },
+  16: { name: 'Lv.16 Legend Supreme', expRequired: 1100000, maxMembers: 1800, maxCoLeaders: 26, perk: 'Max Level Glory, 1,800 Members & 26 Co-Leaders' },
+};
+
+export const CLAN_LEVEL_CONFIG = FAMILY_LEVEL_CONFIG;
 
 const resolveFamilyLevel = (exp: number): number => {
-  if (exp >= 50000) return 4;
-  if (exp >= 20000) return 3;
-  if (exp >= 5000) return 2;
-  return 1;
+  let lvl = 1;
+  for (let i = 16; i >= 1; i--) {
+    if (exp >= (FAMILY_LEVEL_CONFIG[i]?.expRequired || 0)) {
+      lvl = i;
+      break;
+    }
+  }
+  return lvl;
+};
+
+const getCurrentWeekWindow = () => {
+  const now = new Date();
+  const utcDay = now.getUTCDay(); // 0=Sun..6=Sat
+  const diffToMon = (utcDay + 6) % 7;
+  const startOfWeek = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - diffToMon, 0, 0, 0));
+  const endOfWeek = new Date(startOfWeek.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const yearStart = new Date(Date.UTC(startOfWeek.getUTCFullYear(), 0, 1));
+  const weekNum = Math.ceil(((startOfWeek.getTime() - yearStart.getTime()) / 86400000 + yearStart.getUTCDay() + 1) / 7);
+  return {
+    weekKey: `${startOfWeek.getUTCFullYear()}-W${String(weekNum).padStart(2, '0')}`,
+    weekEndsAt: endOfWeek.toISOString(),
+  };
+};
+
+const syncWeekWindowOnDoc = (family: any): boolean => {
+  const { weekKey } = getCurrentWeekWindow();
+  if (family.weekKey === weekKey) return false;
+  if (family.weekKey) {
+    family.lastWeekExp = Number(family.weeklyExp || 0);
+    family.lastWeekCoins = Number(family.weeklyCoins || 0);
+    family.lastWeekContributions = Array.isArray(family.weeklyContributions) ? [...family.weeklyContributions] : [];
+  }
+  family.weeklyExp = 0;
+  family.weeklyCoins = 0;
+  family.weeklyContributions = [];
+  family.weekKey = weekKey;
+  return true;
+};
+
+const buildWeeklySupportData = (family: any, currentUserId?: string) => {
+  const weekContrib = Number(family?.weeklyCoins || family?.diamondsEarned || 0);
+  const lastContrib = Number(family?.lastWeekCoins || Math.floor(weekContrib * 0.45));
+  const tiers = [
+    { lv: 1, req: 0, bonus: 100000 },
+    { lv: 2, req: 500000, bonus: 500000 },
+    { lv: 3, req: 2000000, bonus: 2000000 },
+    { lv: 4, req: 5000000, bonus: 6000000 },
+    { lv: 5, req: 15000000, bonus: 18000000 },
+    { lv: 6, req: 40000000, bonus: 50000000 },
+    { lv: 7, req: 100000000, bonus: 120000000 },
+    { lv: 8, req: 250000000, bonus: 300000000 },
+    { lv: 9, req: 500000000, bonus: 528000000 },
+    { lv: 10, req: 1200000000, bonus: 1000000000 },
+  ];
+  let currentTier = tiers[0];
+  let nextTier = tiers[1];
+  for (let i = tiers.length - 1; i >= 0; i--) {
+    if (weekContrib >= tiers[i].req) {
+      currentTier = tiers[i];
+      nextTier = tiers[i + 1] || tiers[i];
+      break;
+    }
+  }
+  const mapList = (raw: any[]) =>
+    (Array.isArray(raw) ? raw : [])
+      .map((entry: any) => ({
+        user: entry.user,
+        exp: Number(entry.exp || 0),
+        coins: Number(entry.coins || 0),
+      }))
+      .sort((a, b) => b.coins - a.coins)
+      .slice(0, 50);
+
+  const thisWeekSource =
+    Array.isArray(family?.weeklyContributions) && family.weeklyContributions.length > 0
+      ? family.weeklyContributions
+      : family?.memberContributions || [];
+  const topSupporters = mapList(thisWeekSource);
+  const lastWeekSupporters = mapList(family?.lastWeekContributions || []);
+  const totalBonus = currentTier.bonus;
+  const selfIdx = currentUserId
+    ? topSupporters.findIndex((s) => String(s.user?._id || s.user) === String(currentUserId))
+    : -1;
+
+  return {
+    supportLevel: currentTier.lv,
+    totalBonus,
+    thisWeekContribution: weekContrib,
+    lastWeekContribution: lastContrib,
+    nextLevelTarget: nextTier.req || 1200000000,
+    weekEndsAt: getCurrentWeekWindow().weekEndsAt,
+    rewardBreakdown: {
+      leaderCoins: Math.round(totalBonus * 0.08),
+      top1: Math.round(totalBonus * 0.31),
+      top2: Math.round(totalBonus * 0.23),
+      top3: Math.round(totalBonus * 0.15),
+      top4to6: Math.round(totalBonus * 0.045),
+      top7to10: Math.round(totalBonus * 0.022),
+      top11to15: Math.round(totalBonus * 0.014),
+      top16to20: Math.round(totalBonus * 0.009),
+    },
+    topSupporters,
+    lastWeekSupporters,
+    myRank: selfIdx >= 0 ? selfIdx + 1 : null,
+    myContribution: selfIdx >= 0 ? topSupporters[selfIdx].coins : 0,
+  };
+};
+
+const buildDailyTasksData = (family: any, userId?: string, svipLevel = 0) => {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const checkinsToday = (family?.checkins || []).filter((c: any) => c?.date === todayStr);
+  const signedIn = Boolean(userId && checkinsToday.some((c: any) => String(c.user) === String(userId)));
+  const micClaimsToday = (family?.micClaims || []).filter((c: any) => c?.date === todayStr);
+  const uniqueMicUsersToday = new Set(micClaimsToday.map((c: any) => String(c.user))).size;
+  const userMicExpToday = userId
+    ? micClaimsToday
+        .filter((c: any) => String(c.user) === String(userId))
+        .reduce((sum: number, c: any) => sum + Number(c.expEarned || 0), 0)
+    : 0;
+  const activeGiftContributors = Array.isArray(family?.weeklyContributions)
+    ? family.weeklyContributions.filter((c: any) => Number(c.coins || 0) > 0).length
+    : 0;
+  const userChestClaims = (family?.chestClaims || []).filter(
+    (c: any) => c?.date === todayStr && userId && String(c.user) === String(userId)
+  );
+  const hasTier = (tier: number) => userChestClaims.some((c: any) => Number(c.tier) === tier);
+
+  return {
+    signedIn,
+    checkinExpReward: svipLevel >= 3 ? 15 : 5,
+    userMicExpToday,
+    userMicCap: 600,
+    treasureChests: [
+      {
+        tier: 1,
+        label: 'Completed Family sign in',
+        current: checkinsToday.length,
+        target: 11,
+        rewardCoins: 100,
+        claimed: hasTier(1),
+      },
+      {
+        tier: 2,
+        label: 'On mic in Family member room for 5 mins',
+        current: uniqueMicUsersToday,
+        target: 15,
+        rewardCoins: 200,
+        claimed: hasTier(2),
+      },
+      {
+        tier: 3,
+        label: 'Send gifts to Family Members',
+        current: activeGiftContributors,
+        target: 21,
+        rewardCoins: 500,
+        claimed: hasTier(3),
+      },
+    ],
+  };
 };
 
 export const recalculateFamilyRankings = async (): Promise<void> => {
@@ -71,12 +252,22 @@ const formatFamilyRooms = async (memberIds: any[]) => {
 
 const normalizeFamilyDoc = (fam: any) => {
   if (!fam) return fam;
+  const membersArr = Array.isArray(fam.members) ? fam.members : [];
+  const memberAvatars = membersArr
+    .map((m: any) => (typeof m === 'object' ? m.avatar || m.image || '' : ''))
+    .filter(Boolean)
+    .slice(0, 6);
   return {
     ...fam,
     badge: fam.badgeText || fam.badge || 'YARO',
     badgeText: fam.badgeText || fam.badge || 'YARO',
     badgeColor: fam.badgeColor || '#8B5CF6',
     status: fam.approvalStatus || (fam.isActive ? 'approved' : 'pending'),
+    memberAvatars,
+    weeklyCoins: Number(fam.weeklyCoins ?? fam.diamondsEarned ?? 0),
+    lastWeekCoins: Number(fam.lastWeekCoins ?? 0),
+    weeklyExp: Number(fam.weeklyExp ?? 0),
+    lastWeekExp: Number(fam.lastWeekExp ?? 0),
   };
 };
 
@@ -115,41 +306,63 @@ export const creditFamilyContribution = async (
       isActive: true,
     });
     if (!family) return;
+    syncWeekWindowOnDoc(family);
 
-    const expGain = Math.max(1, Math.floor(amount * 0.1));
-    const coinsGain = expGain;
+    const senderObjId = objectIds[0];
+    const isSameFamilyGift =
+      objectIds.length > 1 &&
+      objectIds.slice(1).some(
+        (oid) =>
+          String(family.leader) === String(oid) ||
+          family.coLeaders.some((cl) => String(cl) === String(oid)) ||
+          family.members.some((m) => String(m) === String(oid))
+      );
+
+    // Per Family rules: 600 coins = 2 Exp to family members, 1 Exp to non-family members (5M weekly EXP cap)
+    const expRate = isSameFamilyGift ? 2 : 1;
+    const rawExp = Math.max(1, Math.floor((amount / 600) * expRate));
+    const remainingWeeklyCap = Math.max(0, FAMILY_WEEKLY_EXP_CAP - Number(family.weeklyExp || 0));
+    const expGain = Math.min(rawExp, remainingWeeklyCap);
+    const coinsGain = amount;
+
     family.exp = (family.exp || 0) + expGain;
+    family.weeklyExp = (family.weeklyExp || 0) + expGain;
     family.diamondsEarned = (family.diamondsEarned || 0) + coinsGain;
+    family.weeklyCoins = (family.weeklyCoins || 0) + coinsGain;
 
     const actorId = objectIds.find(
       (oid) =>
         String(family.leader) === String(oid) ||
         family.coLeaders.some((cl) => String(cl) === String(oid)) ||
         family.members.some((m) => String(m) === String(oid))
-    ) || objectIds[0];
+    ) || senderObjId;
 
-    if (!Array.isArray(family.memberContributions)) {
-      family.memberContributions = [];
-    }
-    const existingContrib = family.memberContributions.find((c) => String(c.user) === String(actorId));
-    if (existingContrib) {
-      existingContrib.exp = (existingContrib.exp || 0) + expGain;
-      existingContrib.coins = (existingContrib.coins || 0) + coinsGain;
-      existingContrib.updatedAt = new Date();
-    } else {
-      family.memberContributions.push({
-        user: actorId,
-        exp: expGain,
-        coins: coinsGain,
-        updatedAt: new Date(),
-      });
-    }
+    const upsertContribution = (list: any[]) => {
+      const existing = list.find((c) => String(c.user) === String(actorId));
+      if (existing) {
+        existing.exp = (existing.exp || 0) + expGain;
+        existing.coins = (existing.coins || 0) + coinsGain;
+        existing.updatedAt = new Date();
+      } else {
+        list.push({
+          user: actorId,
+          exp: expGain,
+          coins: coinsGain,
+          updatedAt: new Date(),
+        });
+      }
+    };
+
+    if (!Array.isArray(family.memberContributions)) family.memberContributions = [];
+    if (!Array.isArray(family.weeklyContributions)) family.weeklyContributions = [];
+    upsertContribution(family.memberContributions);
+    upsertContribution(family.weeklyContributions);
 
     const prevLevel = family.level || 1;
     const nextLevel = resolveFamilyLevel(family.exp);
     if (nextLevel > prevLevel) {
       family.level = nextLevel;
-      family.maxMembers = CLAN_LEVEL_CONFIG[nextLevel]?.maxMembers || family.maxMembers;
+      family.maxMembers = FAMILY_LEVEL_CONFIG[nextLevel]?.maxMembers || family.maxMembers;
     }
 
     await family.save();
@@ -157,7 +370,7 @@ export const creditFamilyContribution = async (
     if (nextLevel > prevLevel) {
       void emitFamilySystemNotice(
         String(family._id),
-        `🎉 ${family.name} leveled up to Lv.${nextLevel} (${CLAN_LEVEL_CONFIG[nextLevel]?.name})!`
+        `🎉 ${family.name} leveled up to Lv.${nextLevel} (${FAMILY_LEVEL_CONFIG[nextLevel]?.name})!`
       );
     }
   } catch (err: any) {
@@ -165,37 +378,7 @@ export const creditFamilyContribution = async (
   }
 };
 
-// 4 Clan Levels Configuration
-export const CLAN_LEVEL_CONFIG: { [level: number]: { name: string; expRequired: number; maxMembers: number; maxCoLeaders: number; perk: string } } = {
-  1: {
-    name: 'Bronze Clan',
-    expRequired: 0,
-    maxMembers: 20,
-    maxCoLeaders: 0,
-    perk: 'Basic Clan Badge & Clan Room Seats',
-  },
-  2: {
-    name: 'Silver Clan',
-    expRequired: 5000,
-    maxMembers: 40,
-    maxCoLeaders: 1,
-    perk: 'Silver Badge, 1 Co-Leader Slot & +5% Check-in Bonus',
-  },
-  3: {
-    name: 'Gold Clan',
-    expRequired: 20000,
-    maxMembers: 70,
-    maxCoLeaders: 2,
-    perk: 'Gold Animated Badge, 2 Co-Leaders & Entrance Banner',
-  },
-  4: {
-    name: 'Diamond Sovereign Clan',
-    expRequired: 50000,
-    maxMembers: 100,
-    maxCoLeaders: 4,
-    perk: 'Diamond Royal Halo, 4 Co-Leaders & +20% Check-in Bonus',
-  },
-};
+export const SeededLevelConfigNote = true;
 
 // Seed default approved families if collection is empty
 const seedDefaultFamilies = async () => {
@@ -293,13 +476,20 @@ export const getFamilies = async (req: Request, res: Response) => {
 
     const families = await Family.find(filter)
       .populate('leader', FAMILY_USER_FIELDS)
-      .sort({ ranking: 1, diamondsEarned: -1, level: -1 })
+      .populate('members', 'avatar image name userId level svipLevel')
+      .sort({ ranking: 1, weeklyCoins: -1, diamondsEarned: -1, level: -1 })
       .limit(Number(limit))
       .lean();
 
+    const lastWeekFamilies = [...families]
+      .sort((a: any, b: any) => Number(b.lastWeekCoins || 0) - Number(a.lastWeekCoins || 0))
+      .map(normalizeFamilyDoc);
+
     return sendResponse(res, 200, true, 'Approved families retrieved successfully', {
       families: families.map(normalizeFamilyDoc),
-      levelConfig: CLAN_LEVEL_CONFIG,
+      lastWeekFamilies,
+      weekEndsAt: getCurrentWeekWindow().weekEndsAt,
+      levelConfig: FAMILY_LEVEL_CONFIG,
     });
   } catch (err: any) {
     return sendResponse(res, 500, false, err.message || 'Failed to fetch families');
@@ -325,6 +515,8 @@ export const getMyFamily = async (req: any, res: Response) => {
       .populate('coLeaders', FAMILY_USER_FIELDS)
       .populate('members', FAMILY_USER_FIELDS)
       .populate('memberContributions.user', FAMILY_USER_FIELDS)
+      .populate('weeklyContributions.user', FAMILY_USER_FIELDS)
+      .populate('lastWeekContributions.user', FAMILY_USER_FIELDS)
       .populate('joinRequests.user', FAMILY_USER_FIELDS)
       .populate('invitations.inviter', FAMILY_USER_FIELDS)
       .lean();
@@ -385,7 +577,13 @@ export const getMyFamily = async (req: any, res: Response) => {
     );
 
     const currentLevel = family.level || 1;
-    const nextLevelTarget = currentLevel < 4 ? CLAN_LEVEL_CONFIG[currentLevel + 1]?.expRequired : 50000;
+    const nextLevelTarget =
+      currentLevel < 16
+        ? FAMILY_LEVEL_CONFIG[currentLevel + 1]?.expRequired
+        : FAMILY_LEVEL_CONFIG[16].expRequired;
+    const currentUserDoc: any = await User.findById(userId).select('svipLevel').lean();
+    const weeklySupport = buildWeeklySupportData(family, String(userId));
+    const dailyTasks = buildDailyTasksData(family, String(userId), Number(currentUserDoc?.svipLevel || 0));
 
     return sendResponse(res, 200, true, 'My family details retrieved', {
       family: normalizeFamilyDoc(family),
@@ -395,8 +593,10 @@ export const getMyFamily = async (req: any, res: Response) => {
       activeRooms,
       pendingRequests,
       myInvitations: formattedInvites,
-      levelConfig: CLAN_LEVEL_CONFIG,
+      levelConfig: FAMILY_LEVEL_CONFIG,
       nextLevelExp: nextLevelTarget,
+      weeklySupport,
+      dailyTasks,
     });
   } catch (err: any) {
     return sendResponse(res, 500, false, err.message || 'Failed to fetch user family');
@@ -418,6 +618,8 @@ export const getFamilyById = async (req: Request, res: Response) => {
       .populate('coLeaders', FAMILY_USER_FIELDS)
       .populate('members', FAMILY_USER_FIELDS)
       .populate('memberContributions.user', FAMILY_USER_FIELDS)
+      .populate('weeklyContributions.user', FAMILY_USER_FIELDS)
+      .populate('lastWeekContributions.user', FAMILY_USER_FIELDS)
       .lean();
 
     if (!family) {
@@ -426,12 +628,16 @@ export const getFamilyById = async (req: Request, res: Response) => {
     const memberIds = (family.members || []).map((m: any) => m._id || m);
     const activeRooms = await formatFamilyRooms(memberIds);
     const currentLevel = family.level || 1;
-    const nextLevelTarget = currentLevel < 4 ? CLAN_LEVEL_CONFIG[currentLevel + 1]?.expRequired : 50000;
+    const nextLevelTarget =
+      currentLevel < 16
+        ? FAMILY_LEVEL_CONFIG[currentLevel + 1]?.expRequired
+        : FAMILY_LEVEL_CONFIG[16].expRequired;
     return sendResponse(res, 200, true, 'Family details retrieved', {
       family: normalizeFamilyDoc(family),
       activeRooms,
       nextLevelExp: nextLevelTarget,
-      levelConfig: CLAN_LEVEL_CONFIG,
+      levelConfig: FAMILY_LEVEL_CONFIG,
+      weeklySupport: buildWeeklySupportData(family),
     });
   } catch (err: any) {
     return sendResponse(res, 500, false, err.message || 'Failed to fetch family');
@@ -467,13 +673,14 @@ export const createFamily = async (req: any, res: Response) => {
 
     const { name, badgeText, badge, notice, slogan, avatar, cover } = req.body;
     const finalBadge = (badgeText || badge || 'YARO').trim().toUpperCase().slice(0, 8);
-    const finalName = (name || '').trim().slice(0, 8);
+    const finalName = (name || '').trim().slice(0, 20);
+    const finalNotice = String(notice || slogan || 'Welcome to our family!').trim().slice(0, 300);
 
     if (!finalName) {
       return sendResponse(res, 400, false, 'Family name is required');
     }
     if (!finalBadge) {
-      return sendResponse(res, 400, false, 'Family label is required');
+      return sendResponse(res, 400, false, 'Family tag is required');
     }
 
     // Check if user is already in an active or pending family
@@ -512,19 +719,20 @@ export const createFamily = async (req: any, res: Response) => {
     const family = await Family.create({
       name: finalName,
       badgeText: finalBadge,
-      notice: notice || slogan || 'Welcome to our Family! Let us conquer the leaderboards together.',
-      slogan: slogan || notice || 'United we rise, together we conquer!',
+      notice: finalNotice,
+      slogan: slogan || finalNotice,
       avatar: avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200',
       cover: cover || 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800',
       leader: userId,
       members: [userId],
       coLeaders: [],
       memberCount: 1,
-      maxMembers: 20, // Level 1 starts with 20 members max
+      maxMembers: 50, // Level 1 starts with 50 members max
       level: 1,
       exp: 0,
       ranking: totalCount + 1,
       diamondsEarned: 0,
+      weekKey: getCurrentWeekWindow().weekKey,
       isActive: false, // Inactive until admin approves
       approvalStatus: 'pending',
       diamondsPaidForCreation: CREATION_COST,
@@ -959,10 +1167,13 @@ export const familyCheckin = async (req: any, res: Response) => {
     );
 
     if (alreadyCheckedIn) {
-      return sendResponse(res, 400, false, 'Already completed family check-in today! Come back tomorrow.');
+      return sendResponse(res, 400, false, 'Already signed in to family today! Come back tomorrow.');
     }
 
-    const expGain = 50;
+    syncWeekWindowOnDoc(family);
+    const userDoc: any = await User.findById(userId).select('svipLevel').lean();
+    const svipLvl = Number(userDoc?.svipLevel || 0);
+    const expGain = svipLvl >= 3 ? 15 : 5;
     const diamondsGain = 10;
 
     family.checkins.push({
@@ -971,34 +1182,37 @@ export const familyCheckin = async (req: any, res: Response) => {
     });
 
     family.exp = (family.exp || 0) + expGain;
+    family.weeklyExp = Math.min(FAMILY_WEEKLY_EXP_CAP, (family.weeklyExp || 0) + expGain);
     family.diamondsEarned = (family.diamondsEarned || 0) + diamondsGain;
+    family.weeklyCoins = (family.weeklyCoins || 0) + diamondsGain;
 
-    if (!Array.isArray(family.memberContributions)) {
-      family.memberContributions = [];
-    }
-    const existingContrib = family.memberContributions.find((c: any) => String(c.user) === String(userId));
-    if (existingContrib) {
-      existingContrib.exp = (existingContrib.exp || 0) + expGain;
-      existingContrib.coins = (existingContrib.coins || 0) + diamondsGain;
-      existingContrib.updatedAt = new Date();
-    } else {
-      family.memberContributions.push({
-        user: new mongoose.Types.ObjectId(String(userId)),
-        exp: expGain,
-        coins: diamondsGain,
-        updatedAt: new Date(),
-      });
-    }
+    if (!Array.isArray(family.memberContributions)) family.memberContributions = [];
+    if (!Array.isArray(family.weeklyContributions)) family.weeklyContributions = [];
+    const upsertContrib = (list: any[]) => {
+      const existing = list.find((c: any) => String(c.user) === String(userId));
+      if (existing) {
+        existing.exp = (existing.exp || 0) + expGain;
+        existing.coins = (existing.coins || 0) + diamondsGain;
+        existing.updatedAt = new Date();
+      } else {
+        list.push({
+          user: new mongoose.Types.ObjectId(String(userId)),
+          exp: expGain,
+          coins: diamondsGain,
+          updatedAt: new Date(),
+        });
+      }
+    };
+    upsertContrib(family.memberContributions);
+    upsertContrib(family.weeklyContributions);
 
-    // Check level progression across the 4 levels:
-    // Level 1: 0, Level 2: 5000, Level 3: 20000, Level 4: 50000
     const prevLevel = family.level || 1;
     const nextLevel = resolveFamilyLevel(family.exp);
     let leveledUp = false;
 
     if (nextLevel > prevLevel) {
       family.level = nextLevel;
-      family.maxMembers = CLAN_LEVEL_CONFIG[nextLevel]?.maxMembers || 100;
+      family.maxMembers = FAMILY_LEVEL_CONFIG[nextLevel]?.maxMembers || 50;
       leveledUp = true;
     }
 
@@ -1007,7 +1221,7 @@ export const familyCheckin = async (req: any, res: Response) => {
     if (leveledUp) {
       void emitFamilySystemNotice(
         String(family._id),
-        `🎉 ${family.name} leveled up to Lv.${family.level} (${CLAN_LEVEL_CONFIG[family.level]?.name})!`
+        `🎉 ${family.name} leveled up to Lv.${family.level} (${FAMILY_LEVEL_CONFIG[family.level]?.name})!`
       );
     }
 
@@ -1016,13 +1230,14 @@ export const familyCheckin = async (req: any, res: Response) => {
       200,
       true,
       leveledUp
-        ? `Check-in complete! Clan leveled up to Lv.${family.level} (${CLAN_LEVEL_CONFIG[family.level]?.name})! 🌟`
-        : 'Clan roll call complete! +50 EXP & +10 Coins earned ✨',
+        ? `Sign-in complete! Family leveled up to Lv.${family.level}! 🌟`
+        : `Family sign-in complete! +${expGain} EXP earned ✨`,
       {
         familyLevel: family.level,
         familyExp: family.exp,
         diamondsEarned: family.diamondsEarned,
         leveledUp,
+        dailyTasks: buildDailyTasksData(family, String(userId), svipLvl),
       }
     );
   } catch (err: any) {
@@ -1348,6 +1563,172 @@ export const claimFamilyLuckyBag = async (req: any, res: Response) => {
 };
 
 /**
+ * Get Recommended / Searched Users to Invite to Family
+ */
+export const getFamilyRecommendations = async (req: any, res: Response) => {
+  try {
+    const { id } = req.params;
+    const q = String(req.query.q || '').trim();
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return sendResponse(res, 400, false, 'Invalid Family ID');
+    }
+    const family = await Family.findById(id).select('members leader coLeaders invitations').lean();
+    if (!family) return sendResponse(res, 404, false, 'Family not found');
+
+    const excludedIds = new Set<string>([
+      String(family.leader),
+      ...(family.coLeaders || []).map((x: any) => String(x)),
+      ...(family.members || []).map((x: any) => String(x)),
+      ...(family.invitations || [])
+        .filter((inv: any) => inv.status === 'pending')
+        .map((inv: any) => String(inv.invitee)),
+    ]);
+
+    const filter: any = {
+      isDeleted: { $ne: true },
+      isBanned: { $ne: true },
+    };
+    if (q) {
+      const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const numeric = /^\d+$/.test(q) ? Number(q) : null;
+      filter.$or = [
+        ...(numeric !== null ? [{ userId: numeric }, { customDisplayId: q }] : []),
+        { name: { $regex: escaped, $options: 'i' } },
+        { userName: { $regex: escaped, $options: 'i' } },
+      ];
+    }
+
+    const candidates = await User.find(filter)
+      .select(FAMILY_USER_FIELDS)
+      .sort({ isOnline: -1, wealthLevel: -1, level: -1 })
+      .limit(35)
+      .lean();
+
+    const users = candidates
+      .filter((u: any) => !excludedIds.has(String(u._id)))
+      .slice(0, 20);
+
+    return sendResponse(res, 200, true, 'Recommended users fetched', { users });
+  } catch (err: any) {
+    return sendResponse(res, 500, false, err.message || 'Failed to fetch recommendations');
+  }
+};
+
+/**
+ * Claim Daily Family Treasure Chest (Tier 1, 2, or 3)
+ */
+export const claimFamilyChest = async (req: any, res: Response) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const tier = Number(req.body?.tier || 1);
+    if (![1, 2, 3].includes(tier)) {
+      return sendResponse(res, 400, false, 'Invalid treasure chest tier');
+    }
+
+    const family = await Family.findOne({
+      $or: [{ members: userId }, { leader: userId }, { coLeaders: userId }],
+      approvalStatus: 'approved',
+      isActive: true,
+    });
+    if (!family) return sendResponse(res, 404, false, 'You are not in an active approved family');
+
+    const userDoc: any = await User.findById(userId).select('svipLevel diamonds').lean();
+    const summary = buildDailyTasksData(family, String(userId), Number(userDoc?.svipLevel || 0));
+    const chest = summary.treasureChests.find((c) => c.tier === tier);
+    if (!chest) return sendResponse(res, 400, false, 'Treasure chest not found');
+    if (chest.claimed) return sendResponse(res, 400, false, 'You have already claimed this chest today');
+    if (chest.current < chest.target) {
+      return sendResponse(
+        res,
+        400,
+        false,
+        `Chest unlocks at ${chest.target} members (${chest.current}/${chest.target} completed today).`
+      );
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (!Array.isArray(family.chestClaims)) family.chestClaims = [];
+    family.chestClaims.push({ user: userId, date: todayStr, tier });
+    await family.save();
+
+    const updated: any = await User.findByIdAndUpdate(
+      userId,
+      { $inc: { diamonds: chest.rewardCoins } },
+      { new: true }
+    ).select('diamonds');
+
+    const io = getIOOptional();
+    if (io && updated) {
+      io.to(`user:${String(userId)}`).emit('balanceUpdated', {
+        diamonds: updated.diamonds,
+        coins: updated.diamonds,
+      });
+    }
+
+    return sendResponse(res, 200, true, `Claimed ${chest.rewardCoins} Coins from Family Treasure Chest!`, {
+      rewardCoins: chest.rewardCoins,
+      newBalance: updated?.diamonds,
+      dailyTasks: buildDailyTasksData(family, String(userId), Number(userDoc?.svipLevel || 0)),
+    });
+  } catch (err: any) {
+    return sendResponse(res, 500, false, err.message || 'Failed to claim treasure chest');
+  }
+};
+
+/**
+ * Record 5-min Mic Session in Family Room (+50 Exp, max 600 Exp/user/day)
+ */
+export const completeFamilyMicTask = async (req: any, res: Response) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const family = await Family.findOne({
+      $or: [{ members: userId }, { leader: userId }, { coLeaders: userId }],
+      approvalStatus: 'approved',
+      isActive: true,
+    });
+    if (!family) return sendResponse(res, 404, false, 'You are not in an active approved family');
+
+    syncWeekWindowOnDoc(family);
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (!Array.isArray(family.micClaims)) family.micClaims = [];
+    const earnedToday = family.micClaims
+      .filter((c: any) => c?.date === todayStr && String(c.user) === String(userId))
+      .reduce((sum: number, c: any) => sum + Number(c.expEarned || 0), 0);
+
+    if (earnedToday >= 600) {
+      return sendResponse(res, 400, false, 'Daily limit of 600 Exp reached for Family room mic task.');
+    }
+
+    const capLeft = Math.max(0, FAMILY_WEEKLY_EXP_CAP - Number(family.weeklyExp || 0));
+    const gain = Math.min(50, 600 - earnedToday, capLeft);
+    if (gain <= 0) {
+      return sendResponse(res, 400, false, 'Weekly Family EXP limit reached.');
+    }
+
+    family.micClaims.push({ user: userId, date: todayStr, expEarned: gain });
+    family.exp = (family.exp || 0) + gain;
+    family.weeklyExp = (family.weeklyExp || 0) + gain;
+    const nextLevel = resolveFamilyLevel(family.exp);
+    if (nextLevel > (family.level || 1)) {
+      family.level = nextLevel;
+      family.maxMembers = FAMILY_LEVEL_CONFIG[nextLevel]?.maxMembers || family.maxMembers;
+    }
+
+    await family.save();
+    await recalculateFamilyRankings();
+    const userDoc: any = await User.findById(userId).select('svipLevel').lean();
+    return sendResponse(res, 200, true, `+${gain} Family Exp earned for mic activity!`, {
+      expEarned: gain,
+      familyLevel: family.level,
+      familyExp: family.exp,
+      dailyTasks: buildDailyTasksData(family, String(userId), Number(userDoc?.svipLevel || 0)),
+    });
+  } catch (err: any) {
+    return sendResponse(res, 500, false, err.message || 'Failed to record mic task');
+  }
+};
+
+/**
  * Fetch or auto-seed Official Customer Support Voice Room
  */
 export const getSupportRoom = async (req: Request, res: Response) => {
@@ -1443,7 +1824,14 @@ export const adminCreateFamily = async (req: any, res: Response) => {
 
     const leaderObjId = leaderDoc?._id || new mongoose.Types.ObjectId();
     const totalCount = await Family.countDocuments();
-    const level = maxMembers && Number(maxMembers) >= 100 ? 4 : maxMembers && Number(maxMembers) >= 70 ? 3 : maxMembers && Number(maxMembers) >= 40 ? 2 : 1;
+    const level =
+      maxMembers && Number(maxMembers) >= 1800
+        ? 16
+        : maxMembers && Number(maxMembers) >= 750
+        ? 9
+        : maxMembers && Number(maxMembers) >= 300
+        ? 5
+        : 1;
     const created = await Family.create({
       name: cleanName,
       badgeText: String(badgeText || badge || 'YARO').trim().toUpperCase().slice(0, 8),

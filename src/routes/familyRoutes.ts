@@ -18,6 +18,9 @@ import {
   sendFamilyLuckyBag,
   claimFamilyLuckyBag,
   getSupportRoom,
+  getFamilyRecommendations,
+  claimFamilyChest,
+  completeFamilyMicTask,
   adminGetFamilies,
   adminCreateFamily,
   adminApproveFamily,
@@ -37,6 +40,8 @@ router.get('/me', verifyToken, getMyFamily);
 router.get('/support-room', getSupportRoom);
 router.post('/create', verifyToken, createFamily);
 router.post('/checkin', verifyToken, familyCheckin);
+router.post('/tasks/chest', verifyToken, claimFamilyChest);
+router.post('/tasks/mic', verifyToken, completeFamilyMicTask);
 router.post('/leave', verifyToken, leaveFamily);
 router.post('/invitations/:familyId/:invitationId/respond', verifyToken, respondFamilyInvitation);
 
@@ -49,6 +54,7 @@ router.put('/admin/:id', verifyToken, adminManagers, adminUpdateFamily);
 router.delete('/admin/:id', verifyToken, adminManagers, adminDeleteFamily);
 
 // Parameterized family routes
+router.get('/:id/recommendations', verifyToken, getFamilyRecommendations);
 router.get('/:id', getFamilyById);
 router.put('/:id', verifyToken, updateFamilyDetails);
 router.post('/:id/request', verifyToken, requestJoinFamily);

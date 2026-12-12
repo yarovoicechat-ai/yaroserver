@@ -23,6 +23,18 @@ export interface IFamilyContribution {
   updatedAt: Date;
 }
 
+export interface IFamilyChestClaim {
+  user: mongoose.Types.ObjectId;
+  date: string;
+  tier: number;
+}
+
+export interface IFamilyMicClaim {
+  user: mongoose.Types.ObjectId;
+  date: string;
+  expEarned: number;
+}
+
 export interface IFamily extends Document {
   name: string;
   badgeText: string;
@@ -32,7 +44,7 @@ export interface IFamily extends Document {
   notice?: string;
   slogan?: string;
   familyRoomId?: string;
-  level: number; // 1, 2, 3, or 4
+  level: number; // 1..16
   exp: number;
   leader: mongoose.Types.ObjectId;
   coLeaders: mongoose.Types.ObjectId[];
@@ -41,7 +53,16 @@ export interface IFamily extends Document {
   maxMembers: number;
   ranking: number;
   diamondsEarned: number;
+  weeklyExp: number;
+  weeklyCoins: number;
+  lastWeekExp: number;
+  lastWeekCoins: number;
+  weekKey: string;
   memberContributions: IFamilyContribution[];
+  weeklyContributions: IFamilyContribution[];
+  lastWeekContributions: IFamilyContribution[];
+  chestClaims: IFamilyChestClaim[];
+  micClaims: IFamilyMicClaim[];
   isActive: boolean;
   approvalStatus: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string;
@@ -72,21 +93,56 @@ const FamilySchema = new Schema<IFamily>(
     notice: { type: String, default: 'Welcome to our Family! Let us conquer the leaderboards together.' },
     slogan: { type: String, default: 'United we rise, together we conquer!' },
     familyRoomId: { type: String, default: '' },
-    level: { type: Number, default: 1, min: 1, max: 4 },
+    level: { type: Number, default: 1, min: 1, max: 16 },
     exp: { type: Number, default: 0, min: 0 },
     leader: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     coLeaders: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     members: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     memberCount: { type: Number, default: 1 },
-    maxMembers: { type: Number, default: 20 },
+    maxMembers: { type: Number, default: 50 },
     ranking: { type: Number, default: 999 },
     diamondsEarned: { type: Number, default: 0 },
+    weeklyExp: { type: Number, default: 0 },
+    weeklyCoins: { type: Number, default: 0 },
+    lastWeekExp: { type: Number, default: 0 },
+    lastWeekCoins: { type: Number, default: 0 },
+    weekKey: { type: String, default: '' },
     memberContributions: [
       {
         user: { type: Schema.Types.ObjectId, ref: 'User' },
         exp: { type: Number, default: 0 },
         coins: { type: Number, default: 0 },
         updatedAt: { type: Date, default: Date.now },
+      },
+    ],
+    weeklyContributions: [
+      {
+        user: { type: Schema.Types.ObjectId, ref: 'User' },
+        exp: { type: Number, default: 0 },
+        coins: { type: Number, default: 0 },
+        updatedAt: { type: Date, default: Date.now },
+      },
+    ],
+    lastWeekContributions: [
+      {
+        user: { type: Schema.Types.ObjectId, ref: 'User' },
+        exp: { type: Number, default: 0 },
+        coins: { type: Number, default: 0 },
+        updatedAt: { type: Date, default: Date.now },
+      },
+    ],
+    chestClaims: [
+      {
+        user: { type: Schema.Types.ObjectId, ref: 'User' },
+        date: { type: String },
+        tier: { type: Number },
+      },
+    ],
+    micClaims: [
+      {
+        user: { type: Schema.Types.ObjectId, ref: 'User' },
+        date: { type: String },
+        expEarned: { type: Number, default: 0 },
       },
     ],
     isActive: { type: Boolean, default: true, index: true },
@@ -97,7 +153,7 @@ const FamilySchema = new Schema<IFamily>(
       index: true,
     },
     rejectionReason: { type: String, default: '' },
-    diamondsPaidForCreation: { type: Number, default: 10000 },
+    diamondsPaidForCreation: { type: Number, default: 500000 },
     checkins: [
       {
         user: { type: Schema.Types.ObjectId, ref: 'User' },
