@@ -1796,7 +1796,27 @@ export const adminGetFamilies = async (req: Request, res: Response) => {
 export const adminCreateFamily = async (req: any, res: Response) => {
   try {
     const adminId = req.user?.id || req.user?._id;
-    const { name, badgeText, badge, badgeColor, avatar, cover, slogan, notice, maxMembers, leaderNumericId, ranking } = req.body;
+    const {
+      name,
+      badgeText,
+      badge,
+      badgeColor,
+      avatar,
+      cover,
+      slogan,
+      notice,
+      maxMembers,
+      leaderNumericId,
+      ranking,
+      level: requestedLevel,
+      exp: requestedExp,
+      weeklyExp,
+      weeklyCoins,
+      lastWeekCoins,
+      diamondsEarned,
+      familyRoomId,
+      approvalStatus,
+    } = req.body;
     const cleanName = String(name || '').trim();
     if (!cleanName) {
       return sendResponse(res, 400, false, 'Family name is required');
@@ -1824,14 +1844,24 @@ export const adminCreateFamily = async (req: any, res: Response) => {
 
     const leaderObjId = leaderDoc?._id || new mongoose.Types.ObjectId();
     const totalCount = await Family.countDocuments();
+    const numericExp = requestedExp !== undefined ? Math.max(0, Number(requestedExp) || 0) : undefined;
     const level =
-      maxMembers && Number(maxMembers) >= 1800
+      requestedLevel !== undefined
+        ? Math.max(1, Math.min(16, Number(requestedLevel) || 1))
+        : numericExp !== undefined
+        ? resolveFamilyLevel(numericExp)
+        : maxMembers && Number(maxMembers) >= 1800
         ? 16
         : maxMembers && Number(maxMembers) >= 750
         ? 9
         : maxMembers && Number(maxMembers) >= 300
         ? 5
         : 1;
+    const resolvedExp = numericExp !== undefined ? numericExp : (FAMILY_LEVEL_CONFIG[level]?.expRequired || 0);
+    const resolvedStatus = ['pending', 'approved', 'rejected'].includes(String(approvalStatus || ''))
+      ? String(approvalStatus)
+      : 'approved';
+
     const created = await Family.create({
       name: cleanName,
       badgeText: String(badgeText || badge || 'YARO').trim().toUpperCase().slice(0, 8),
@@ -1840,21 +1870,28 @@ export const adminCreateFamily = async (req: any, res: Response) => {
       cover: cover || 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800',
       slogan: slogan || 'United we rise, together we conquer!',
       notice: notice || slogan || 'Welcome to our Family! Let us conquer the leaderboards together.',
+      familyRoomId: familyRoomId ? String(familyRoomId).trim() : '',
       level,
-      exp: CLAN_LEVEL_CONFIG[level]?.expRequired || 0,
+      exp: resolvedExp,
+      weeklyExp: Math.max(0, Number(weeklyExp || 0)),
+      weeklyCoins: Math.max(0, Number(weeklyCoins || 0)),
+      lastWeekCoins: Math.max(0, Number(lastWeekCoins || 0)),
+      weekKey: getCurrentWeekWindow().weekKey,
       leader: leaderObjId,
       coLeaders: [],
       members: [leaderObjId],
       memberCount: 1,
-      maxMembers: Number(maxMembers) || CLAN_LEVEL_CONFIG[level]?.maxMembers || 20,
+      maxMembers: Number(maxMembers) || FAMILY_LEVEL_CONFIG[level]?.maxMembers || 50,
       ranking: Number(ranking) || totalCount + 1,
-      diamondsEarned: 0,
-      approvalStatus: 'approved',
-      isActive: true,
+      diamondsEarned: Math.max(0, Number(diamondsEarned || 0)),
+      approvalStatus: resolvedStatus,
+      isActive: resolvedStatus === 'approved',
       diamondsPaidForCreation: 0,
     });
 
-    await recalculateFamilyRankings();
+    if (ranking === undefined) {
+      await recalculateFamilyRankings();
+    }
     const populated = await Family.findById(created._id)
       .populate('leader', 'name userName email phone avatar image userId diamonds')
       .lean();
@@ -1919,15 +1956,114 @@ export const adminRejectFamily = async (req: Request, res: Response) => {
 export const adminUpdateFamily = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const body = { ...req.body };
-    if (body.badge !== undefined && body.badgeText === undefined) {
-      body.badgeText = String(body.badge).trim().toUpperCase();
+    const existing = await Family.findById(id);
+    if (!existing) return sendResponse(res, 404, false, 'Family not found');
+
+    const {
+      name,
+      badge,
+      badgeText,
+      badgeColor,
+      avatar,
+      cover,
+      slogan,
+      notice,
+      familyRoomId,
+      level,
+      exp,
+      weeklyExp,
+      weeklyCoins,
+      lastWeekCoins,
+      diamondsEarned,
+      maxMembers,
+      ranking,
+      approvalStatus,
+      isActive,
+      leaderNumericId,
+    } = req.body;
+
+    if (name !== undefined && String(name).trim()) {
+      existing.name = String(name).trim().slice(0, 20);
     }
-    const updated = await Family.findByIdAndUpdate(id, body, { new: true })
+    if (badgeText !== undefined || badge !== undefined) {
+      const cleanBadge = String(badgeText ?? badge ?? '').trim().toUpperCase().slice(0, 8);
+      if (cleanBadge) existing.badgeText = cleanBadge;
+    }
+    if (badgeColor !== undefined) existing.badgeColor = String(badgeColor).trim();
+    if (avatar !== undefined) existing.avatar = String(avatar).trim();
+    if (cover !== undefined) existing.cover = String(cover).trim();
+    if (slogan !== undefined) existing.slogan = String(slogan).trim();
+    if (notice !== undefined) existing.notice = String(notice).trim();
+    if (familyRoomId !== undefined) existing.familyRoomId = String(familyRoomId).trim();
+
+    if (exp !== undefined && exp !== '') {
+      existing.exp = Math.max(0, Number(exp) || 0);
+    }
+    if (level !== undefined && level !== '') {
+      const nextLevel = Math.max(1, Math.min(16, Number(level) || 1));
+      existing.level = nextLevel;
+      if (exp === undefined) {
+        existing.exp = FAMILY_LEVEL_CONFIG[nextLevel]?.expRequired || existing.exp;
+      }
+      if (maxMembers === undefined) {
+        existing.maxMembers = FAMILY_LEVEL_CONFIG[nextLevel]?.maxMembers || existing.maxMembers;
+      }
+    } else if (exp !== undefined && exp !== '') {
+      existing.level = resolveFamilyLevel(existing.exp);
+      if (maxMembers === undefined) {
+        existing.maxMembers = FAMILY_LEVEL_CONFIG[existing.level]?.maxMembers || existing.maxMembers;
+      }
+    }
+
+    if (maxMembers !== undefined && maxMembers !== '') {
+      existing.maxMembers = Math.max(1, Number(maxMembers) || 50);
+    }
+    if (weeklyExp !== undefined && weeklyExp !== '') {
+      existing.weeklyExp = Math.max(0, Number(weeklyExp) || 0);
+    }
+    if (weeklyCoins !== undefined && weeklyCoins !== '') {
+      existing.weeklyCoins = Math.max(0, Number(weeklyCoins) || 0);
+    }
+    if (lastWeekCoins !== undefined && lastWeekCoins !== '') {
+      existing.lastWeekCoins = Math.max(0, Number(lastWeekCoins) || 0);
+    }
+    if (diamondsEarned !== undefined && diamondsEarned !== '') {
+      existing.diamondsEarned = Math.max(0, Number(diamondsEarned) || 0);
+    }
+    if (ranking !== undefined && ranking !== '') {
+      existing.ranking = Math.max(1, Number(ranking) || 1);
+    }
+    if (approvalStatus !== undefined && ['pending', 'approved', 'rejected'].includes(String(approvalStatus))) {
+      existing.approvalStatus = approvalStatus;
+      existing.isActive = approvalStatus === 'approved';
+    }
+    if (typeof isActive === 'boolean') {
+      existing.isActive = isActive;
+    }
+
+    if (leaderNumericId !== undefined && String(leaderNumericId).trim() !== '') {
+      const numericId = Number(leaderNumericId);
+      if (isNaN(numericId)) {
+        return sendResponse(res, 400, false, 'Leader Yaro ID must be numeric');
+      }
+      const newLeader = await User.findOne({ userId: numericId, isDeleted: false }).select('_id');
+      if (!newLeader) {
+        return sendResponse(res, 404, false, `No user found with ID ${numericId}`);
+      }
+      existing.leader = newLeader._id as any;
+      if (!existing.members.some((m) => String(m) === String(newLeader._id))) {
+        existing.members.push(newLeader._id as any);
+        existing.memberCount = existing.members.length;
+      }
+    }
+
+    await existing.save();
+    if (ranking === undefined) {
+      await recalculateFamilyRankings();
+    }
+    const updated = await Family.findById(existing._id)
       .populate('leader', 'name userName email phone avatar image userId diamonds')
       .lean();
-    if (!updated) return sendResponse(res, 404, false, 'Family not found');
-    await recalculateFamilyRankings();
     return sendResponse(res, 200, true, 'Family updated successfully', normalizeFamilyDoc(updated));
   } catch (err: any) {
     return sendResponse(res, 500, false, err.message || 'Failed to update family');
