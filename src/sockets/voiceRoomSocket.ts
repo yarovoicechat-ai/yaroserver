@@ -21,7 +21,6 @@ import { withDistributedLock } from "../utils/distributedLock";
 import { allocateRoomSeat, resizeRoomSeats, validateRoomSeatCount } from "../utils/roomSeatRules";
 import { isRoomOwner } from "../utils/roomVoiceAuthorization";
 import { getNextRoomId } from "../utils/roomIdGenerator";
-import { evaluateRoomInactivity } from "../utils/roomInactivity";
 
 export interface VoiceRoomSeat {
   seatIndex: number;
@@ -810,15 +809,6 @@ export const updateRoomSeatCharmAfterGift = async (
 
 export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocket) => {
   const user = socket.user;
-  let inactivityInterval: ReturnType<typeof setInterval> | null = null;
-  const resetInactivityTracker = () => {
-    if (inactivityInterval) {
-      clearInterval(inactivityInterval);
-      inactivityInterval = null;
-    }
-    delete (socket as any).inactivityState;
-  };
-  socket.once("disconnect", resetInactivityTracker);
 
   // Eligibility evidence uses live server seat/presence, never client-submitted durations.
   if (user?.role === 'host') {
@@ -1526,117 +1516,6 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           console.warn("[VoiceRoom] Entry effect broadcast warning:", err?.message);
         });
       }
-
-      // Initialize/sync 10-minute room inactivity tracker
-      const existingTracker = (socket as any).inactivityState;
-      const trackerNow = Date.now();
-      const trackerCandidateIds = Array.from(
-        new Set(
-          [userData.userId, userData._id, userData.id, authUserDbId, authUserNumId]
-            .filter(Boolean)
-            .map((v) => String(v))
-        )
-      );
-      const myJoinedSeat = state.seats.find((s) => {
-        if (!s?.user) return false;
-        const seatIds = [s.user.userId, (s.user as any)._id, (s.user as any).id].filter(Boolean).map(String);
-        return seatIds.some((sid) =>
-          trackerCandidateIds.some((cid) => sid === cid || normalizeRoomId(sid) === normalizeRoomId(cid))
-        );
-      });
-      const isSeatedNow = Boolean(myJoinedSeat);
-      const isMutedNow = Boolean(myJoinedSeat?.isMuted);
-      if (!existingTracker || existingTracker.roomId !== roomId) {
-        (socket as any).inactivityState = {
-          roomId,
-          userId: String(userData.userId || ''),
-          candidateIds: trackerCandidateIds,
-          isExempt: Boolean(authorizedHost || isGlobalManager || isStealth),
-          supportsSpeechCheck: Boolean(data?.supportsSpeechActivity),
-          isSeated: isSeatedNow,
-          isMuted: isMutedNow,
-          unseatedSince: isSeatedNow ? null : trackerNow,
-          seatedSince: isSeatedNow ? trackerNow : null,
-          mutedSince: isSeatedNow && isMutedNow ? trackerNow : null,
-          lastSpokeAt: isSeatedNow ? trackerNow : null,
-        };
-      } else {
-        existingTracker.candidateIds = trackerCandidateIds;
-        existingTracker.isExempt = Boolean(authorizedHost || isGlobalManager || isStealth);
-        if (data?.supportsSpeechActivity) existingTracker.supportsSpeechCheck = true;
-      }
-
-      if (!inactivityInterval) {
-        let evaluatingInactivity = false;
-        inactivityInterval = setInterval(async () => {
-          if (evaluatingInactivity || !socket.connected) return;
-          const tracker = (socket as any).inactivityState;
-          if (!tracker || tracker.isExempt || !tracker.roomId || String((socket as any).voiceRoomId || '') !== tracker.roomId) {
-            return;
-          }
-          evaluatingInactivity = true;
-          try {
-            const curState = await getVoiceRoomState(tracker.roomId);
-            const candidateIds: string[] = Array.isArray(tracker.candidateIds) && tracker.candidateIds.length
-              ? tracker.candidateIds
-              : [String(tracker.userId || '')].filter(Boolean);
-            const liveSeat = curState.seats.find((s) => {
-              if (!s?.user) return false;
-              const sIds = [s.user.userId, (s.user as any)._id, (s.user as any).id].filter(Boolean).map(String);
-              return sIds.some((sid) => candidateIds.some((cid) => sid === cid || normalizeRoomId(sid) === normalizeRoomId(cid)));
-            });
-            const liveSeated = Boolean(liveSeat);
-            const nowTs = Date.now();
-            const spokeRecently = Boolean(typeof tracker.lastSpokeAt === 'number' && tracker.lastSpokeAt > 0 && nowTs - tracker.lastSpokeAt < 120_000);
-            const liveMuted = spokeRecently ? false : Boolean(liveSeat?.isMuted);
-            if (liveSeated && !tracker.isSeated) {
-              tracker.unseatedSince = null;
-              tracker.seatedSince = nowTs;
-              tracker.lastSpokeAt = nowTs;
-              tracker.mutedSince = liveMuted ? nowTs : null;
-            } else if (!liveSeated && tracker.isSeated) {
-              tracker.unseatedSince = spokeRecently ? null : nowTs;
-              tracker.seatedSince = null;
-              tracker.mutedSince = null;
-              if (!spokeRecently) tracker.lastSpokeAt = null;
-            } else if (liveSeated) {
-              if (spokeRecently) tracker.mutedSince = null;
-              else if (liveMuted && !tracker.isMuted) tracker.mutedSince = nowTs;
-              else if (!liveMuted && tracker.isMuted) tracker.mutedSince = null;
-            }
-            tracker.isSeated = liveSeated;
-            tracker.isMuted = liveMuted;
-
-            const evalRes = evaluateRoomInactivity({
-              now: nowTs,
-              isExempt: tracker.isExempt,
-              isSeated: liveSeated,
-              isMuted: liveMuted,
-              unseatedSince: tracker.unseatedSince,
-              seatedSince: tracker.seatedSince,
-              mutedSince: tracker.mutedSince,
-              lastSpokeAt: tracker.lastSpokeAt,
-              supportsSpeechCheck: Boolean(tracker.supportsSpeechCheck),
-            });
-            if (evalRes.shouldKick) {
-              const exitRoomId = tracker.roomId;
-              resetInactivityTracker();
-              socket.emit("voice_room:force_leave", {
-                roomId: exitRoomId,
-                code: "INACTIVITY_TIMEOUT",
-                reason: evalRes.message || "Removed from room due to 10 minutes of inactivity.",
-              });
-              await handleUserLeave(true, { roomId: exitRoomId, user: (socket as any).voiceUser || user });
-            }
-          } catch (inactErr) {
-            console.warn("[VoiceRoom] Inactivity monitor warning:", inactErr);
-          } finally {
-            evaluatingInactivity = false;
-          }
-        }, 15000);
-        inactivityInterval.unref?.();
-      }
-
       console.log(`[VoiceRoom] User ${userData.name} (${userData.userId}) joined room ${roomId}`);
       });
     } catch (err: any) {
@@ -1763,18 +1642,6 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_updated", updatePayload);
       }
 
-      const tracker = (socket as any).inactivityState;
-      if (tracker && tracker.roomId === roomId) {
-        const seatNow = Date.now();
-        const assignedMuted = Boolean(state.seats[seatIndex]?.isMuted);
-        tracker.isSeated = true;
-        tracker.isMuted = assignedMuted;
-        tracker.unseatedSince = null;
-        tracker.seatedSince = seatNow;
-        tracker.lastSpokeAt = seatNow;
-        tracker.mutedSince = assignedMuted ? seatNow : null;
-      }
-
       console.log(`[VoiceRoom] ${userData.name} took seat #${seatIndex + 1} in room ${roomId}`);
       });
     } catch (err: any) {
@@ -1827,15 +1694,6 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_updated", leaveSeatPayload);
         }
         io.to(socketRoomChannel).emit("voice_room:force_mute", { roomId, targetUserId, isMuted: true });
-        const tracker = (socket as any).inactivityState;
-        if (tracker && tracker.roomId === roomId) {
-          tracker.isSeated = false;
-          tracker.isMuted = true;
-          tracker.unseatedSince = Date.now();
-          tracker.seatedSince = null;
-          tracker.mutedSince = null;
-          tracker.lastSpokeAt = null;
-        }
       }
       });
     } catch (err: any) {
@@ -1942,15 +1800,6 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       };
 
       io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:seat_muted", mutePayload);
-      if (isOwnSeat && (socket as any).inactivityState?.roomId === roomId) {
-        const tracker = (socket as any).inactivityState;
-        tracker.isMuted = nextMuted;
-        tracker.mutedSince = nextMuted ? Date.now() : null;
-        if (!nextMuted) {
-          tracker.lastSpokeAt = Date.now();
-          tracker.unseatedSince = null;
-        }
-      }
       if (!isOwnSeat || !nextMuted) {
         io.to(socketRoomChannel).emit("voice_room:moderation_state", {
           roomId,
@@ -2830,6 +2679,14 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       };
 
       const userSeat = state.seats.find((s) => isMatchingSeatUser(s.user));
+      const isRoomOwnerLeaving = Boolean(
+        state.hostUser && [state.hostUser.userId, state.hostUser.id, state.hostUser._id]
+          .filter(Boolean).map(String).some(id => id === targetUserId || normalizeRoomId(id) === normalizeRoomId(targetUserId))
+      );
+      if (isExplicitLeave && isRoomOwnerLeaving) {
+        const { closeWatchSessionForRoom } = await import('../services/roomWatch.service');
+        await closeWatchSessionForRoom(roomId).catch((err: any) => console.warn('[RoomWatch] Close on owner exit failed:', err?.message));
+      }
 
       if (!isExplicitLeave && userSeat) {
         // BUG #2 & BUG #4: App background / screen lock / momentary network drop grace period
@@ -2999,23 +2856,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       console.error("[VoiceRoom] Leave cleanup error:", err);
     }
   };
-
-  socket.on("voice_room:speaking_activity", (data?: { roomId?: string }) => {
-    const tracker = (socket as any).inactivityState;
-    if (!tracker) return;
-    const rawRid = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
-    if (!rawRid) return;
-    const resolvedRid = resolveSocketRoomId(socket, rawRid);
-    if (resolvedRid !== tracker.roomId && normalizeRoomId(rawRid) !== tracker.roomId) return;
-    tracker.supportsSpeechCheck = true;
-    tracker.lastSpokeAt = Date.now();
-    tracker.mutedSince = null;
-    tracker.unseatedSince = null;
-    tracker.isMuted = false;
-  });
-
   socket.on("voice_room:leave", (data?: any) => {
-    resetInactivityTracker();
     return handleUserLeave(true, data);
   });
   socket.on("disconnect", () => handleUserLeave(false));
@@ -3088,7 +2929,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         io.to(socketRoomChannel).emit("voice_room:chat_message", {
           id: "sys-" + Date.now(),
           type: "system",
-          text: `💺 ${data?.targetName || "User"} was moved to audience by Host/Admin.`,
+          text: `ÃƒÂ°Ã…Â¸Ã¢â‚¬â„¢Ã‚Âº ${data?.targetName || "User"} was moved to audience by Host/Admin.`,
           timestamp: Date.now(),
         });
       }
@@ -3185,7 +3026,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       io.to(socketRoomChannel).emit("voice_room:chat_message", {
         id: "sys-" + Date.now(),
         type: "system",
-        text: `🚫 ${data?.targetName || "User"} was kicked out of the room by Admin (24 Hours Ban).`,
+        text: `ÃƒÂ°Ã…Â¸Ã…Â¡Ã‚Â« ${data?.targetName || "User"} was kicked out of the room by Admin (24 Hours Ban).`,
         timestamp: Date.now(),
       });
 
@@ -3490,7 +3331,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     }
   });
 
-  // 16. Update / Toggle Seat Charm (Flower 🌸) Visibility from Room Tools
+  // 16. Update / Toggle Seat Charm (Flower ÃƒÂ°Ã…Â¸Ã…â€™Ã‚Â¸) Visibility from Room Tools
   socket.on("voice_room:update_seat_charm", async (data: { roomId: string; showSeatCharm: boolean }) => {
     try {
       const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();

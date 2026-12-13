@@ -792,6 +792,25 @@ router.get('/finance/reconciliation-status', verifyToken, requireRoles('owner', 
 router.post('/finance/run-reconciliation', verifyToken, requireRoles('owner', 'superAdmin'), runReconciliation);
 router.post('/wallet/adjust', verifyToken, requireRoles('owner', 'superAdmin', 'admin'), adjustWalletBalance);
 
+// ============ Greedy King Financial Control (Owner & Super Admin Only) ============
+import {
+    getGreedyKingFinancialDashboard,
+    getGreedyKingFinancialDaily,
+    getGreedyKingFinancialMonthly,
+    getGreedyKingFinancialTransactions,
+    getGreedyKingFinancialAudit,
+    createGreedyKingExpense,
+    reconcileGreedyKingDaily,
+} from '../modules/games/greedyKingFinancial/greedyKingFinancial.controller';
+
+router.get('/greedy-king/financial/dashboard', verifyToken, requireRoles('owner', 'superAdmin'), getGreedyKingFinancialDashboard);
+router.get('/greedy-king/financial/daily', verifyToken, requireRoles('owner', 'superAdmin'), getGreedyKingFinancialDaily);
+router.get('/greedy-king/financial/monthly', verifyToken, requireRoles('owner', 'superAdmin'), getGreedyKingFinancialMonthly);
+router.get('/greedy-king/financial/transactions', verifyToken, requireRoles('owner', 'superAdmin'), getGreedyKingFinancialTransactions);
+router.get('/greedy-king/financial/audit', verifyToken, requireRoles('owner', 'superAdmin'), getGreedyKingFinancialAudit);
+router.post('/greedy-king/financial/expenses', verifyToken, requireRoles('owner', 'superAdmin'), createGreedyKingExpense);
+router.post('/greedy-king/financial/reconcile', verifyToken, requireRoles('owner', 'superAdmin'), reconcileGreedyKingDaily);
+
 // Live Operations
 
 router.get('/rooms/active', verifyToken, requireRoles('owner', 'superAdmin', 'admin', 'operator', 'customerSupport'), getActiveRoomsAdmin);

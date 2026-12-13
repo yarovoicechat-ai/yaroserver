@@ -1,6 +1,8 @@
 import { Types } from 'mongoose';
 import { Room } from '../models/room.model';
 import redis from '../configs/redisConfig';
+import { User } from '../models/user.model';
+import { explicitRoomPowers } from '../utils/roomOfficialPowers';
 
 export interface CalculatorParticipant {
   userId: string;
@@ -79,6 +81,26 @@ const canManageCalculator = (room: any, user: any): boolean => {
   const ownerIds = [room.ownerId?._id, room.ownerId?.userId, typeof room.ownerId === 'object' ? null : room.ownerId].filter(Boolean).map(String);
   return ownerIds.some(id => ids.includes(id)) || (room.admins || []).some((entry: any) => [entry?._id, entry?.userId, typeof entry === 'object' ? null : entry].filter(Boolean).some(id => ids.includes(String(id))));
 };
+const hasOfficialCalculatorPower = async (room: any, user: any): Promise<boolean> => {
+  const userLookup: any[] = [];
+  if (user?.id && Types.ObjectId.isValid(String(user.id))) userLookup.push({ _id: user.id });
+  if (user?._id && Types.ObjectId.isValid(String(user._id))) userLookup.push({ _id: user._id });
+  if (user?.userId) userLookup.push({ userId: user.userId });
+  if (!userLookup.length) return false;
+  const doc = await User.findOne({ $or: userLookup }).select('role isGlobalRoomManager officialPowers').lean();
+  if (!doc) return false;
+  const roomIds = [room?.channelName, room?.uniqueId, room?.customDisplayId, room?._id].filter(Boolean).map(String);
+  const powers = explicitRoomPowers(doc, roomIds);
+  if (powers.isGlobalRoomManager || powers.isFullPower || powers.canAssignRoomAdmin || powers.canMuteAnyUser || powers.canKickAnyUser || powers.canLockAnySeat) return true;
+  try {
+    const { getVoiceRoomState } = await import('../sockets/voiceRoomSocket');
+    const state = await getVoiceRoomState(String(room.channelName || room._id).replace(/^room_/, ''));
+    const ids = [user?.id, user?._id, user?.userId].filter(Boolean).map(String);
+    return (state?.admins || []).some((id: any) => ids.includes(String(id)));
+  } catch {
+    return false;
+  }
+};
 const findCalculatorRoom = (rawId: string) => Room.findOne({ $or: [
   { channelName: rawId }, { uniqueId: rawId }, { customDisplayId: rawId },
   ...(Types.ObjectId.isValid(rawId) ? [{ _id: rawId }] : []),
@@ -114,7 +136,7 @@ export class RoomCalculatorService {
     const canonicalRoomId = room.channelName || rawId;
 
     const actorId = String(user?.id || user?._id || user?.userId || '');
-    if (!canManageCalculator(room, user)) throw new Error('Only the room host or authorized admin can start Calculator');
+    if (!canManageCalculator(room, user) && !(await hasOfficialCalculatorPower(room, user))) throw new Error('Only the room host, room admin, or authorized official power can start Calculator');
 
     // Clear previous timer if running
     if (calculatorTimers.has(canonicalRoomId)) {
@@ -335,7 +357,7 @@ export class RoomCalculatorService {
 
     if (user) {
       const room = await findCalculatorRoom(state.canonicalRoomId);
-      if (!room || !canManageCalculator(room, user)) throw new Error('Only the room host or authorized admin can end Calculator');
+      if (!room || (!canManageCalculator(room, user) && !(await hasOfficialCalculatorPower(room, user)))) throw new Error('Only the room host, room admin, or authorized official power can end Calculator');
     }
     if (state.status === 'ended') return state;
 

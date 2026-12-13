@@ -47,3 +47,39 @@ export const startStaleHostCleanupJob = () => {
         }
     });
 };
+
+/**
+ * Greedy King 24-Hour IST Financial Accounting Rollover & Monitoring Job
+ * Runs at 00:00 IST (18:30 UTC) and periodic 15-min monitor checks without altering game outcomes.
+ */
+export const startGreedyKingFinancialJobs = () => {
+    // 1. Exact midnight IST daily report rollover (12:00 AM Asia/Kolkata = 18:30 UTC)
+    cron.schedule(
+        '0 0 * * *',
+        async () => {
+            try {
+                const { DailyFinancialMonitorService } = await import(
+                    '../modules/games/greedyKingFinancial/dailyFinancialMonitor.service'
+                );
+                await DailyFinancialMonitorService.rolloverIstDay();
+                await DailyFinancialMonitorService.evaluateDailyMonitor();
+            } catch (error) {
+                console.error('[GreedyKingFinancial] Midnight IST rollover error:', error);
+            }
+        },
+        { timezone: 'Asia/Kolkata' } as any
+    );
+
+    // 2. Periodic 24h monitor snapshot & rollover safeguard every 15 minutes
+    cron.schedule('*/15 * * * *', async () => {
+        try {
+            const { DailyFinancialMonitorService } = await import(
+                '../modules/games/greedyKingFinancial/dailyFinancialMonitor.service'
+            );
+            await DailyFinancialMonitorService.rolloverIstDay();
+            await DailyFinancialMonitorService.evaluateDailyMonitor();
+        } catch (error) {
+            console.error('[GreedyKingFinancial] Monitor schedule error:', error);
+        }
+    });
+};

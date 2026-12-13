@@ -51,5 +51,8 @@ const RoomEventSchema = new Schema<IRoomEvent>({
 
 RoomEventSchema.index({ roomId: 1, status: 1, startAt: 1 });
 RoomEventSchema.index({ createdBy: 1, createdAt: -1 });
+// The admin review queue sorts across all rooms; keep that sort index-backed.
+RoomEventSchema.index({ createdAt: -1 });
+RoomEventSchema.index({ status: 1, createdAt: -1 });
 
 export const RoomEvent = mongoose.model<IRoomEvent>('RoomEvent', RoomEventSchema);

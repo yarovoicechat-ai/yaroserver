@@ -6,6 +6,9 @@ import { GameSessionService } from './game.session.service';
 import { GameWalletService } from './game.wallet.service';
 import { GameTransaction } from './game.models/gameTransaction.model';
 import { GameValidator } from './game.validator';
+import { BettingTrackerService } from './greedyKingFinancial/bettingTracker.service';
+import { PayoutCalculatorService } from './greedyKingFinancial/payoutCalculator.service';
+import { GREEDY_KING_GAME_ID } from './greedyKingFinancial/greedyKingConstants';
 
 export class GameController {
   /**
@@ -145,15 +148,53 @@ export class GameController {
         return sendResponse(res, 400, false, validation.error!);
       }
 
+      const resolvedGameId = gameId || 'food-game';
+      const resolvedRoundNumber = Number(roundNumber || 1);
+
+      if (resolvedGameId === GREEDY_KING_GAME_ID) {
+        const budgetCheck = await PayoutCalculatorService.assertCanAcceptBet({
+          gameId: resolvedGameId,
+          sessionId,
+          roundNumber: resolvedRoundNumber,
+          betTarget,
+          amount: Number(amount),
+        });
+        if (!budgetCheck.allowed) {
+          return sendResponse(
+            res,
+            409,
+            false,
+            budgetCheck.reason || 'Greedy King betting paused due to prize budget limit'
+          );
+        }
+      }
+
       const result = await GameWalletService.debitBet({
         userId,
-        gameId: gameId || 'food-game',
+        gameId: resolvedGameId,
         sessionId,
-        roundNumber,
+        roundNumber: resolvedRoundNumber,
         betTarget,
         amount,
         idempotencyKey,
       });
+
+      if (resolvedGameId === GREEDY_KING_GAME_ID && result.success && !result.alreadyProcessed) {
+        await BettingTrackerService.recordValidBet({
+          userId: String(userId),
+          gameId: resolvedGameId,
+          sessionId,
+          roundNumber: resolvedRoundNumber,
+          betTarget,
+          amount: Number(amount),
+          balanceBefore: Number(result.balanceAfter) + Number(amount),
+          balanceAfter: Number(result.balanceAfter),
+          sourceTransactionId: result.transactionId,
+          idempotencyKey: idempotencyKey ? `gk_bet_${idempotencyKey}` : undefined,
+        }).catch((trackErr) => {
+          console.warn('[GreedyKingFinancial] recordValidBet warning:', trackErr?.message);
+        });
+      }
 
       return sendResponse(res, 200, true, 'Bet placed successfully', result);
     } catch (err: any) {
@@ -196,6 +237,9 @@ export class GameController {
         return sendResponse(res, 400, false, 'Invalid multiplier');
       }
 
+      const payoutIdempotencyKey =
+        idempotencyKey || `payout_${sessionId}_r${roundNumber}_u${userId}_${amountToCredit}`;
+
       const result = await GameWalletService.creditWin({
         userId,
         gameId,
@@ -204,8 +248,26 @@ export class GameController {
         betTarget: betTarget || 'winner',
         multiplier: mult,
         winAmount: amountToCredit,
-        idempotencyKey: idempotencyKey || `payout_${sessionId}_r${roundNumber}_u${userId}_${amountToCredit}`,
+        idempotencyKey: payoutIdempotencyKey,
       });
+
+      if (gameId === GREEDY_KING_GAME_ID && result.success && !result.alreadyProcessed) {
+        await BettingTrackerService.recordWinPayout({
+          userId: String(userId),
+          gameId,
+          sessionId,
+          roundNumber: Number(roundNumber || 1),
+          betTarget: betTarget || 'winner',
+          multiplier: mult,
+          winAmount: amountToCredit,
+          balanceBefore: Math.max(0, Number(result.balanceAfter) - amountToCredit),
+          balanceAfter: Number(result.balanceAfter),
+          sourceTransactionId: result.transactionId,
+          idempotencyKey: `gk_win_${payoutIdempotencyKey}`,
+        }).catch((trackErr) => {
+          console.warn('[GreedyKingFinancial] recordWinPayout warning:', trackErr?.message);
+        });
+      }
 
       return sendResponse(res, 200, true, 'Payout credited successfully', {
         ...result,

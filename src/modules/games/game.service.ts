@@ -2,6 +2,13 @@ import { Game, IGameDocument } from './game.models/game.model';
 import { GameSession } from './game.models/gameSession.model';
 import { GameWalletService } from './game.wallet.service';
 import { Types } from 'mongoose';
+import {
+  GREEDY_KING_GAME_ID,
+  GREEDY_KING_PUBLISHED_SPOTS,
+  normalizeSpotId,
+} from './greedyKingFinancial/greedyKingConstants';
+import { PayoutCalculatorService } from './greedyKingFinancial/payoutCalculator.service';
+import { BettingTrackerService } from './greedyKingFinancial/bettingTracker.service';
 
 export const DEFAULT_COCOS_GAMES = [
   {
@@ -245,9 +252,15 @@ export class GameService {
 
     const currentBets = session.currentRoundBets || [];
     const totalBets = currentBets.reduce((acc, b) => acc + (b.amount || 0), 0);
+    const betsBySpot: Record<string, number> = {};
+    for (const bet of currentBets) {
+      if (!bet || !(bet.amount > 0)) continue;
+      const targetKey = session.gameId === GREEDY_KING_GAME_ID ? normalizeSpotId(bet.betTarget) : bet.betTarget;
+      betsBySpot[targetKey] = (betsBySpot[targetKey] || 0) + bet.amount;
+    }
 
-    // Fruit wheel items definition
-    const targets = [
+    // Legacy targets preserved for non-Greedy-King games; Greedy King uses published food spots & multipliers
+    const legacyTargets = [
       { id: 'apple', mult: 2 },
       { id: 'orange', mult: 5 },
       { id: 'mango', mult: 10 },
@@ -258,27 +271,92 @@ export class GameService {
       { id: 'grape', mult: 50 },
     ];
 
-    // Pick winning target if not supplied
-    let winner = targets.find(t => t.id === params.winningTarget);
-    if (!winner) {
-      const randomIdx = Math.floor(Math.random() * targets.length);
-      winner = targets[randomIdx];
+    let preRoundEval: Awaited<ReturnType<typeof PayoutCalculatorService.preparePreRoundEvaluation>> | null = null;
+    if (session.gameId === GREEDY_KING_GAME_ID) {
+      preRoundEval = await PayoutCalculatorService.preparePreRoundEvaluation({
+        gameId: session.gameId,
+        sessionId: session.sessionId,
+        roundNumber: session.roundNumber,
+        betsBySpot,
+      });
+
+      if (!preRoundEval.budgetSufficient) {
+        for (const bet of currentBets) {
+          if (bet.amount > 0) {
+            await GameWalletService.refundBet({
+              userId: bet.userId,
+              gameId: session.gameId,
+              sessionId: session.sessionId,
+              roundNumber: session.roundNumber,
+              amount: bet.amount,
+              reason: preRoundEval.haltReason || 'Round halted due to insufficient prize budget',
+              idempotencyKey: `refund_halt_${session.sessionId}_r${session.roundNumber}_u${bet.userId}_${bet.betTarget}_${bet.amount}`,
+            });
+          }
+        }
+        session.roundState = 'WAITING';
+        session.roundNumber += 1;
+        session.currentRoundBets = [];
+        await session.save();
+        throw new Error(
+          preRoundEval.haltReason ||
+            'Greedy King round paused: available prize budget cannot safely support payout liability.'
+        );
+      }
     }
 
-    const winningTarget = winner.id;
-    const multiplier = params.winningMultiplier || winner.mult;
+    let winningTarget = '';
+    let multiplier = 5;
+    let rngMethod = 'RANDOM_UNIFORM_LEGACY';
+    let rngSeedHash = '';
+    let rngDrawValue: number | undefined;
+
+    if (session.gameId === GREEDY_KING_GAME_ID) {
+      if (params.winningTarget) {
+        const normalizedSupplied = normalizeSpotId(params.winningTarget);
+        const publishedSpot = GREEDY_KING_PUBLISHED_SPOTS.find((s) => s.spotId === normalizedSupplied);
+        if (publishedSpot) {
+          winningTarget = publishedSpot.spotId;
+          multiplier = params.winningMultiplier || publishedSpot.multiplier;
+          rngMethod = 'EXTERNAL_OR_SUPPLIED_FIXED_RULES';
+        } else {
+          winningTarget = params.winningTarget;
+          multiplier = params.winningMultiplier || 5;
+          rngMethod = 'EXTERNAL_SUPPLIED';
+        }
+      } else {
+        // Fair, independently verifiable RNG using static weights — NEVER picks lowest payout
+        const draw = PayoutCalculatorService.selectFairVerifiableWinner();
+        winningTarget = draw.spotId;
+        multiplier = params.winningMultiplier || draw.multiplier;
+        rngMethod = draw.rngMethod;
+        rngSeedHash = draw.rngSeedHash;
+        rngDrawValue = draw.rngDrawValue;
+      }
+    } else {
+      let winner = legacyTargets.find((t) => t.id === params.winningTarget);
+      if (!winner) {
+        const randomIdx = Math.floor(Math.random() * legacyTargets.length);
+        winner = legacyTargets[randomIdx];
+      }
+      winningTarget = winner.id;
+      multiplier = params.winningMultiplier || winner.mult;
+    }
 
     const winners: { userId: string; winAmount: number }[] = [];
     let totalPayout = 0;
 
     // Credit each player who bet on the winning target
     for (const bet of currentBets) {
-      if (bet.betTarget === winningTarget && bet.amount > 0) {
+      const normalizedBetTarget =
+        session.gameId === GREEDY_KING_GAME_ID ? normalizeSpotId(bet.betTarget) : bet.betTarget;
+      if (normalizedBetTarget === winningTarget && bet.amount > 0) {
         const winAmount = bet.amount * multiplier;
         totalPayout += winAmount;
         winners.push({ userId: bet.userId.toString(), winAmount });
 
-        await GameWalletService.creditWin({
+        const winIdempotencyKey = `win_${session.sessionId}_r${session.roundNumber}_u${bet.userId}_${winningTarget}`;
+        const winRes = await GameWalletService.creditWin({
           userId: bet.userId,
           gameId: session.gameId,
           sessionId: session.sessionId,
@@ -286,10 +364,28 @@ export class GameService {
           betTarget: winningTarget,
           multiplier,
           winAmount,
-          idempotencyKey: `win_${session.sessionId}_r${session.roundNumber}_u${bet.userId}_${winningTarget}`,
+          idempotencyKey: winIdempotencyKey,
         });
+
+        if (session.gameId === GREEDY_KING_GAME_ID && winRes.success && !winRes.alreadyProcessed) {
+          await BettingTrackerService.recordWinPayout({
+            userId: bet.userId.toString(),
+            gameId: session.gameId,
+            sessionId: session.sessionId,
+            roundNumber: session.roundNumber,
+            betTarget: winningTarget,
+            multiplier,
+            winAmount,
+            balanceBefore: Math.max(0, winRes.balanceAfter - winAmount),
+            balanceAfter: winRes.balanceAfter,
+            sourceTransactionId: winRes.transactionId,
+            idempotencyKey: `gk_win_${winIdempotencyKey}`,
+          }).catch(() => {});
+        }
       }
     }
+
+    const settledRoundNumber = session.roundNumber;
 
     // Update session state
     session.lastResult = {
@@ -304,9 +400,27 @@ export class GameService {
     session.currentRoundBets = [];
     await session.save();
 
+    if (session.gameId === GREEDY_KING_GAME_ID) {
+      await BettingTrackerService.recordRoundSettlement({
+        gameId: session.gameId,
+        sessionId: session.sessionId,
+        roundNumber: settledRoundNumber,
+        winningTarget,
+        winningMultiplier: multiplier,
+        totalBets,
+        totalPayout,
+        betsBySpot,
+        rngMethod,
+        rngSeedHash,
+        rngDrawValue,
+      }).catch((err) => {
+        console.warn('[GreedyKingFinancial] recordRoundSettlement warning:', err?.message);
+      });
+    }
+
     return {
       sessionId: session.sessionId,
-      roundNumber: session.roundNumber - 1,
+      roundNumber: settledRoundNumber,
       winningTarget,
       multiplier,
       totalBets,

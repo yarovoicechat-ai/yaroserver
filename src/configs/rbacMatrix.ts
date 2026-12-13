@@ -587,6 +587,9 @@ export const isRouteAllowed = (role: string, route: string): boolean => {
   if (roleDef.allowedRoutes.includes('*')) return true;
 
   const path = route.split('?')[0].split('#')[0];
+  if (path === '/finance/greedy-king' || path.startsWith('/finance/greedy-king/')) {
+    return canonicalRole === 'owner' || canonicalRole === 'superAdmin';
+  }
   if (path === '/official-id-powers' || path.startsWith('/official-id-powers/')) {
     return canonicalRole === 'owner';
   }

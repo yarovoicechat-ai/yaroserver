@@ -25,9 +25,9 @@ export const INITIAL_ENTRY_EFFECTS: Partial<IEntryEffect>[] = [
   {
     name: 'King Arrival',
     slug: 'king-arrival',
-    tagText: '🔥 KING IS HERE',
+    tagText: 'ðŸ”¥ KING IS HERE',
     animationType: 'BANNER',
-    icon: '👑',
+    icon: 'ðŸ‘‘',
     image: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b675?w=200',
     bannerColors: ['#F59E0B', '#B45309'],
     price: 10000,
@@ -41,9 +41,9 @@ export const INITIAL_ENTRY_EFFECTS: Partial<IEntryEffect>[] = [
   {
     name: 'VIP Phantom',
     slug: 'vip-phantom',
-    tagText: '👑 VIP HAS ENTERED',
+    tagText: 'ðŸ‘‘ VIP HAS ENTERED',
     animationType: 'VIP_ENTRANCE',
-    icon: '⚡',
+    icon: 'âš¡',
     image: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=200',
     bannerColors: ['#8B5CF6', '#4C1D95'],
     price: 25000,
@@ -57,9 +57,9 @@ export const INITIAL_ENTRY_EFFECTS: Partial<IEntryEffect>[] = [
   {
     name: 'Diamond Lord',
     slug: 'diamond-lord',
-    tagText: '💎 DIAMOND LORD',
+    tagText: 'ðŸ’Ž DIAMOND LORD',
     animationType: 'CENTER_AVATAR',
-    icon: '💎',
+    icon: 'ðŸ’Ž',
     image: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=200',
     bannerColors: ['#06B6D4', '#0E7490'],
     price: 50000,
@@ -73,9 +73,9 @@ export const INITIAL_ENTRY_EFFECTS: Partial<IEntryEffect>[] = [
   {
     name: 'Legend Beast',
     slug: 'legend-beast',
-    tagText: '⚡ LEGEND ARRIVED',
+    tagText: 'âš¡ LEGEND ARRIVED',
     animationType: 'SPECIAL_EVENT',
-    icon: '🦁',
+    icon: 'ðŸ¦',
     image: 'https://images.unsplash.com/photo-1563089145-599997674d42?w=200',
     bannerColors: ['#EF4444', '#7F1D1D'],
     price: 99999,
@@ -89,9 +89,9 @@ export const INITIAL_ENTRY_EFFECTS: Partial<IEntryEffect>[] = [
   {
     name: 'Star Guest',
     slug: 'star-guest',
-    tagText: '✨ SPECIAL GUEST',
+    tagText: 'âœ¨ SPECIAL GUEST',
     animationType: 'PARTICLES',
-    icon: '✨',
+    icon: 'âœ¨',
     image: 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?w=200',
     bannerColors: ['#EC4899', '#9D174D'],
     price: 5000,
@@ -169,7 +169,7 @@ export class EntryEffectService {
     const userDiamonds = Number(user.diamonds || 0);
 
     if (userDiamonds < price) {
-      const err: any = new Error(`Insufficient Diamonds. Required: ${price} 💎, Available: ${userDiamonds} 💎`);
+      const err: any = new Error(`Insufficient Diamonds. Required: ${price} ðŸ’Ž, Available: ${userDiamonds} ðŸ’Ž`);
       err.code = 'INSUFFICIENT_DIAMONDS';
       err.requiredDiamonds = price;
       err.availableDiamonds = userDiamonds;
@@ -278,7 +278,7 @@ export class EntryEffectService {
           tagText: dbUser?.equippedEntryTag || eff.tagText || 'VIP ENTRY',
           bannerColors: eff.bannerColors || ['#7C3AED', '#4C1D95'],
           duration: eff.duration || 3000,
-          icon: eff.icon || '👑',
+          icon: eff.icon || 'ðŸ‘‘',
           image: eff.image || eff.imageUrl || '',
           animationUrl: eff.animationUrl || '',
           sound: eff.sound || '',
@@ -308,10 +308,10 @@ export class EntryEffectService {
           id: catalogEffect?._id || fromInv?._id || ('store_entry_' + Date.now()),
           name: entryName || 'VIP Grand Entry',
           animationType: catalogEffect?.animationType || catalogEffect?.metadata?.animationType || 'FULL_SCREEN',
-          tagText: catalogEffect?.tagText || fromInv?.tag || '👑 VIP HAS ENTERED',
+          tagText: catalogEffect?.tagText || fromInv?.tag || 'ðŸ‘‘ VIP HAS ENTERED',
           bannerColors: catalogEffect?.bannerColors || catalogEffect?.bgColors || fromInv?.bannerColors || ['#7C3AED', '#4C1D95'],
           duration: catalogEffect?.duration || catalogEffect?.metadata?.duration || 4200,
-          icon: catalogEffect?.icon || '👑',
+          icon: catalogEffect?.icon || 'ðŸ‘‘',
           image: catalogEffect?.image || catalogEffect?.imageUrl || fromInv?.imageUrl || fromInv?.image || '',
           animationUrl: catalogEffect?.animationUrl || fromInv?.animationUrl || '',
           metadata: catalogEffect?.metadata || fromInv?.metadata || {},
@@ -524,10 +524,10 @@ export class EntryEffectService {
     const effect = await EntryEffect.create({
       name,
       slug,
-      tagText: data.tagText || '👑 VIP HAS ENTERED',
+      tagText: data.tagText || 'ðŸ‘‘ VIP HAS ENTERED',
       animationType: data.animationType || 'BANNER',
       image: data.image || data.imageUrl || '',
-      icon: data.icon || '👑',
+      icon: data.icon || 'ðŸ‘‘',
       animationUrl: data.animationUrl || '',
       sound: data.sound || '',
       bannerColors: Array.isArray(data.bannerColors) && data.bannerColors.length >= 2 ? data.bannerColors : ['#7C3AED', '#4C1D95'],
@@ -562,7 +562,7 @@ export class EntryEffectService {
         metadata: {
           ...(effect.metadata || {}),
           effectId: String(effect._id),
-          banner: data.tagText || '👑 VIP HAS ENTERED',
+          banner: data.tagText || 'ðŸ‘‘ VIP HAS ENTERED',
           animationType: effect.animationType,
           duration: effect.duration,
         },

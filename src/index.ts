@@ -477,6 +477,7 @@ const startServer = async (): Promise<void> => {
     VipService.seedInitialCatalog().catch((e: any) => console.warn('[VIP] Seed warning:', e?.message));
     startChatWorker();
     startStaleHostCleanupJob();
+    startGreedyKingFinancialJobs();
     const { startBanScheduler } = await import("./services/banScheduler");
     startBanScheduler();
   } catch (error) {
@@ -487,6 +488,7 @@ const startServer = async (): Promise<void> => {
         clearInterval(retryInterval);
         startChatWorker();
         startStaleHostCleanupJob();
+        startGreedyKingFinancialJobs();
         console.info("[INFO] Database connected on retry!");
       } catch (_) {}
     }, 10000);
@@ -516,7 +518,7 @@ const shutdown = async (signal: "SIGINT" | "SIGTERM"): Promise<void> => {
 process.once("SIGINT", () => void shutdown("SIGINT"));
 process.once("SIGTERM", () => void shutdown("SIGTERM"));
 
-import { startChatWorker, startStaleHostCleanupJob } from "./services/cron.service";
+import { startChatWorker, startStaleHostCleanupJob, startGreedyKingFinancialJobs } from "./services/cron.service";
 
 startServer().catch(async (error) => {
   console.error(`Error starting the server: ${sanitizeMongoError(error)}`);

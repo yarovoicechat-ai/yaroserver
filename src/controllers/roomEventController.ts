@@ -351,6 +351,7 @@ export const adminGetRoomEvents = async (req: AuthRequest, res: Response) => {
             .populate('reviewedBy', 'name userId role')
             .sort({ createdAt: -1 })
             .limit(100)
+            .allowDiskUse(true)
             .lean();
 
         const nowMs = Date.now();

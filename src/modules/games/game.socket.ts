@@ -4,6 +4,9 @@ import { GameSessionService } from './game.session.service';
 import { GameWalletService } from './game.wallet.service';
 import { GameService } from './game.service';
 import { GameValidator } from './game.validator';
+import { BettingTrackerService } from './greedyKingFinancial/bettingTracker.service';
+import { PayoutCalculatorService } from './greedyKingFinancial/payoutCalculator.service';
+import { GREEDY_KING_GAME_ID } from './greedyKingFinancial/greedyKingConstants';
 
 export const registerGameSocketHandlers = (io: Server, socket: AuthenticatedSocket) => {
   const userId = socket.user?.id ? socket.user.id.toString() : '';
@@ -79,6 +82,20 @@ export const registerGameSocketHandlers = (io: Server, socket: AuthenticatedSock
         return;
       }
 
+      if (payload.gameId === GREEDY_KING_GAME_ID) {
+        const budgetCheck = await PayoutCalculatorService.assertCanAcceptBet({
+          gameId: payload.gameId,
+          sessionId: payload.sessionId,
+          roundNumber: payload.roundNumber || 1,
+          betTarget: payload.betTarget,
+          amount: payload.amount,
+        });
+        if (!budgetCheck.allowed) {
+          callback?.({ success: false, error: budgetCheck.reason });
+          return;
+        }
+      }
+
       const debitResult = await GameWalletService.debitBet({
         userId,
         gameId: payload.gameId,
@@ -88,6 +105,21 @@ export const registerGameSocketHandlers = (io: Server, socket: AuthenticatedSock
         amount: payload.amount,
         idempotencyKey: payload.idempotencyKey,
       });
+
+      if (payload.gameId === GREEDY_KING_GAME_ID && debitResult.success && !debitResult.alreadyProcessed) {
+        await BettingTrackerService.recordValidBet({
+          userId: String(userId),
+          gameId: payload.gameId,
+          sessionId: payload.sessionId,
+          roundNumber: payload.roundNumber || 1,
+          betTarget: payload.betTarget,
+          amount: payload.amount,
+          balanceBefore: Number(debitResult.balanceAfter) + Number(payload.amount),
+          balanceAfter: Number(debitResult.balanceAfter),
+          sourceTransactionId: debitResult.transactionId,
+          idempotencyKey: payload.idempotencyKey ? `gk_bet_${payload.idempotencyKey}` : undefined,
+        }).catch(() => {});
+      }
 
       const sessionRoom = `game_session:${payload.sessionId}`;
 

@@ -3,6 +3,7 @@ import { Room } from '../models/room.model';
 import { RoomWatchSession, IRoomWatchSession } from '../models/roomWatchSession.model';
 import { getIOOptional } from '../sockets';
 import redis from '../configs/redisConfig';
+import { explicitRoomPowers, isRoomAllowedForPowers } from '../utils/roomOfficialPowers';
 
 export class RoomWatchError extends Error {
   constructor(message: string, public status = 400) {
@@ -268,7 +269,7 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
     },
     {
       videoId: 'CEbB9kdu8ng',
-      title: 'GUZARISH (गुज़ारिश) - Satinder Sartaaj | Bhushan Kumar',
+      title: 'GUZARISH (à¤—à¥à¤œà¤¼à¤¾à¤°à¤¿à¤¶) - Satinder Sartaaj | Bhushan Kumar',
       thumbnail: 'https://i.ytimg.com/vi/CEbB9kdu8ng/hq720.jpg',
       channelTitle: 'T-Series',
       duration: '04:51',
@@ -284,7 +285,7 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
     },
     {
       videoId: 'T94PHkuydcw',
-      title: 'Kesariya - Brahmāstra | Ranbir Kapoor, Alia Bhatt | Arijit Singh',
+      title: 'Kesariya - BrahmÄstra | Ranbir Kapoor, Alia Bhatt | Arijit Singh',
       thumbnail: 'https://i.ytimg.com/vi/T94PHkuydcw/hq720.jpg',
       channelTitle: 'Sony Music India',
       duration: '04:28',
@@ -308,7 +309,7 @@ export async function searchYouTube(query = '', pageToken = ''): Promise<{
     },
     {
       videoId: 'ElZfdU54Cp8',
-      title: 'Raataan Lambiyan – Shershaah | Sidharth – Kiara | Tanishk Bagchi | Jubin Nautiyal',
+      title: 'Raataan Lambiyan â€“ Shershaah | Sidharth â€“ Kiara | Tanishk Bagchi | Jubin Nautiyal',
       thumbnail: 'https://i.ytimg.com/vi/ElZfdU54Cp8/hq720.jpg',
       channelTitle: 'Sony Music India',
       duration: '03:50',
@@ -429,7 +430,7 @@ export async function checkPermission(room: any, user: any) {
   if (authUserId && mongoose.Types.ObjectId.isValid(authUserId)) userLookup.push({ _id: authUserId });
   if (numericUserId) userLookup.push({ userId: numericUserId });
 
-  const userDoc = userLookup.length > 0 ? await User.findOne({ $or: userLookup }).select('hasVideoAccess canWatchTogether isBlocked isDeleted role isGlobalRoomManager officialPowers').lean() : null;
+  const userDoc = userLookup.length > 0 ? await User.findOne({ $or: userLookup }).select('isBlocked isDeleted role isGlobalRoomManager officialPowers').lean() : null;
 
   if (!userDoc || userDoc.isBlocked || userDoc.isDeleted) {
     throw new RoomWatchError('User account not found or blocked', 403);
@@ -442,16 +443,24 @@ export async function checkPermission(room: any, user: any) {
     (numericUserId && roomHostNumId && numericUserId === roomHostNumId) ||
     (numericUserId && room?.channelName && String(room.channelName).replace(/^room_/, '') === numericUserId)
   );
+  const roomIds = [room?.channelName, room?.uniqueId, room?.customDisplayId, room?._id].filter(Boolean).map(String);
+  const roomAdmins = Array.isArray(room?.admins) ? room.admins.map((admin: any) => String(admin?._id || admin?.userId || admin)) : [];
+  const isRoomAdmin = [...(authUserId ? [authUserId] : []), ...(numericUserId ? [numericUserId] : [])]
+    .some(id => roomAdmins.includes(id));
+  let dynamicRoomAdmin = false;
+  try {
+    const { getVoiceRoomState } = await import('../sockets/voiceRoomSocket');
+    const state = await getVoiceRoomState(normalizeWatchRoomId(room.channelName || room._id).replace(/^room_/, ''));
+    const adminIds = (state?.admins || []).map(String);
+    dynamicRoomAdmin = [...(authUserId ? [authUserId] : []), ...(numericUserId ? [numericUserId] : [])].some(id => adminIds.includes(id));
+  } catch {}
   const roleStr = String(userDoc.role || '').toLowerCase();
-  const isAdminOrManager = Boolean(
-    ['owner', 'admin', 'superadmin', 'super_admin', 'operator'].includes(roleStr) ||
-    (userDoc as any).isGlobalRoomManager ||
-    (userDoc as any).officialPowers?.isGlobalRoomManager
-  );
-
-  const hasVideoPermission = Boolean(userDoc.hasVideoAccess || (userDoc as any).canWatchTogether || isRoomOwner || isAdminOrManager);
+  const isSystemAdmin = ['owner', 'admin', 'superadmin', 'super_admin', 'operator'].includes(roleStr);
+  const powers = explicitRoomPowers(userDoc, roomIds);
+  const hasScopedWatchPower = Boolean(isRoomAllowedForPowers(userDoc, roomIds) && ((userDoc as any).officialPowers?.canWatchTogether || (userDoc as any).officialPowers?.hasVideoAccess));
+  const hasVideoPermission = Boolean(isRoomOwner || isRoomAdmin || dynamicRoomAdmin || isSystemAdmin || powers.isGlobalRoomManager || powers.isFullPower || hasScopedWatchPower);
   if (!hasVideoPermission) {
-    throw new RoomWatchError('Video Access Denied: Only room hosts or authorized video users can control videos.', 403);
+    throw new RoomWatchError('Video Access Denied: Only this room owner, room admin, or authorized official power can control videos.', 403);
   }
 
   return { hasVideoAccess: true };
@@ -499,6 +508,14 @@ export async function getWatchSession(roomId: string): Promise<any> {
   };
 }
 
+export async function closeWatchSessionForRoom(roomId: string) {
+  const canonical = normalizeWatchRoomId(roomId);
+  await RoomWatchSession.findOneAndUpdate(
+    { roomId: canonical, isActive: true },
+    { $set: { status: 'idle', isActive: false, videoId: '' } }
+  );
+  await broadcastWatchEvent(canonical, 'roomWatch:sessionClosed', { roomId: canonical, status: 'idle', isActive: false });
+}
 async function broadcastWatchEvent(roomId: string, eventName: string, payload: any) {
   const io = getIOOptional();
   const canonical = normalizeWatchRoomId(roomId);

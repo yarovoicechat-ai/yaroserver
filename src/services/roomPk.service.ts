@@ -7,6 +7,7 @@ import { GiftTransaction } from '../gift/gift.model';
 import redis from '../configs/redisConfig';
 import { withDistributedLock } from '../utils/distributedLock';
 import { normalizePKRoomId, ROOM_PK_INVITE_MS, ROOM_PK_SETTLE_MS, roomPKResult } from '../utils/roomPkRules';
+import { explicitRoomPowers } from '../utils/roomOfficialPowers';
 
 export class RoomPKError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -51,6 +52,20 @@ async function requireOwner(room: any, user: any) {
   const isRoomAdmin = Array.isArray(room.admins) && room.admins.some((a: any) => userIds.includes(String(a?._id || a?.userId || a)));
 
   if (isDirectOwner || isSystemAdmin || isRoomAdmin) return;
+
+  try {
+    const { User } = await import('../models/user.model');
+    const lookup: any[] = [];
+    if (Types.ObjectId.isValid(currentActor)) lookup.push({ _id: currentActor });
+    if (user?.userId) lookup.push({ userId: user.userId });
+    const account = lookup.length ? await User.findOne({ $or: lookup }).select('role isGlobalRoomManager officialPowers').lean() : null;
+    const targets = [room.channelName, room.uniqueId, room.customDisplayId, room._id].filter(Boolean).map(String);
+    const powers = explicitRoomPowers(account, targets);
+    if (powers.isGlobalRoomManager || powers.isFullPower || powers.canAssignRoomAdmin || powers.canMuteAnyUser || powers.canKickAnyUser || powers.canLockAnySeat) return;
+    const { getVoiceRoomState } = await import('../sockets/voiceRoomSocket');
+    const state = await getVoiceRoomState(normalizePKRoomId(room.channelName || room._id));
+    if ((state?.admins || []).some((id: any) => userIds.includes(String(id)))) return;
+  } catch (_) {}
 
   // Also check dynamic room admins in Redis Voice Room State
   try {

@@ -451,6 +451,25 @@ export class GameWalletService {
 
       this.emitBalanceUpdated(updatedUser._id, updatedUser.userId, balanceAfter);
 
+      if (gameId === 'greedy-king') {
+        import('./greedyKingFinancial/bettingTracker.service')
+          .then(({ BettingTrackerService }) =>
+            BettingTrackerService.recordBetRefund({
+              userId: String(updatedUser._id),
+              gameId,
+              sessionId,
+              roundNumber: roundNumber || 1,
+              amount,
+              reason,
+              balanceBefore,
+              balanceAfter,
+              sourceTransactionId: transactionId,
+              idempotencyKey: `gk_rfd_${idempotencyKey}`,
+            })
+          )
+          .catch(() => {});
+      }
+
       return {
         success: true,
         balanceAfter,
