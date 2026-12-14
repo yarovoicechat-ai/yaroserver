@@ -4,6 +4,18 @@ export interface ISystemConfig extends Document {
   key: string;
   isFamilyEnabled: boolean;
   isCpEnabled: boolean;
+  relationshipSettings?: {
+    penalties: {
+      cp: number;
+      bestfriend: number;
+      brother_sister: number;
+    };
+    maxSlots: {
+      cp: number;
+      bestfriend: number;
+      brother_sister: number;
+    };
+  };
   isInviteEarnEnabled: boolean;
   isDailyTaskEnabled: boolean;
   isChangeAgencyEnabled: boolean;
@@ -49,6 +61,24 @@ const SystemConfigSchema = new Schema<ISystemConfig>(
     key: { type: String, required: true, unique: true, default: 'global_config' },
     isFamilyEnabled: { type: Boolean, default: true },
     isCpEnabled: { type: Boolean, default: true },
+    relationshipSettings: {
+      type: {
+        penalties: {
+          cp: { type: Number, default: 50000 },
+          bestfriend: { type: Number, default: 20000 },
+          brother_sister: { type: Number, default: 20000 },
+        },
+        maxSlots: {
+          cp: { type: Number, default: 1 },
+          bestfriend: { type: Number, default: 3 },
+          brother_sister: { type: Number, default: 5 },
+        },
+      },
+      default: () => ({
+        penalties: { cp: 50000, bestfriend: 20000, brother_sister: 20000 },
+        maxSlots: { cp: 1, bestfriend: 3, brother_sister: 5 },
+      }),
+    },
     isInviteEarnEnabled: { type: Boolean, default: false },
     isDailyTaskEnabled: { type: Boolean, default: true },
     isChangeAgencyEnabled: { type: Boolean, default: true },

@@ -25,6 +25,10 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
     return sendResponse(res, 200, true, 'App configuration retrieved', {
       isFamilyEnabled: config?.isFamilyEnabled ?? true,
       isCpEnabled: config?.isCpEnabled ?? true,
+      relationshipSettings: config?.relationshipSettings || {
+        penalties: { cp: 50000, bestfriend: 20000, brother_sister: 20000 },
+        maxSlots: { cp: 1, bestfriend: 3, brother_sister: 5 },
+      },
       isInviteEarnEnabled: config?.isInviteEarnEnabled ?? false,
       isDailyTaskEnabled: config?.isDailyTaskEnabled ?? true,
       isChangeAgencyEnabled: config?.isChangeAgencyEnabled ?? true,
@@ -58,7 +62,7 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
 export const updateAppConfig = async (req: Request, res: Response) => {
   try {
     const {
-      isFamilyEnabled, isCpEnabled, isInviteEarnEnabled, isDailyTaskEnabled,
+      isFamilyEnabled, isCpEnabled, relationshipSettings, isInviteEarnEnabled, isDailyTaskEnabled,
       isChangeAgencyEnabled, isBecomeAgencyEnabled, isOfflineCoinEnabled,
       maintenanceMode, metadata, feature, enabled,
       defaultSeatMicImage, defaultSeatLockImage, defaultRoomThemeImage,
@@ -86,6 +90,20 @@ export const updateAppConfig = async (req: Request, res: Response) => {
     }
     if (isFamilyEnabled !== undefined) update.isFamilyEnabled = Boolean(isFamilyEnabled);
     if (isCpEnabled !== undefined) update.isCpEnabled = Boolean(isCpEnabled);
+    if (relationshipSettings && typeof relationshipSettings === 'object') {
+      update.relationshipSettings = {
+        penalties: {
+          cp: Math.max(0, Number(relationshipSettings?.penalties?.cp ?? 50000)),
+          bestfriend: Math.max(0, Number(relationshipSettings?.penalties?.bestfriend ?? 20000)),
+          brother_sister: Math.max(0, Number(relationshipSettings?.penalties?.brother_sister ?? 20000)),
+        },
+        maxSlots: {
+          cp: Math.max(1, Number(relationshipSettings?.maxSlots?.cp ?? 1)),
+          bestfriend: Math.max(1, Number(relationshipSettings?.maxSlots?.bestfriend ?? 3)),
+          brother_sister: Math.max(1, Number(relationshipSettings?.maxSlots?.brother_sister ?? 5)),
+        },
+      };
+    }
     if (isInviteEarnEnabled !== undefined) update.isInviteEarnEnabled = Boolean(isInviteEarnEnabled);
     if (isDailyTaskEnabled !== undefined) update.isDailyTaskEnabled = Boolean(isDailyTaskEnabled);
     if (isChangeAgencyEnabled !== undefined) update.isChangeAgencyEnabled = Boolean(isChangeAgencyEnabled);

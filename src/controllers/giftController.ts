@@ -230,6 +230,7 @@ export const createGift = async (req: AuthRequest, res: Response) => {
             diamond,
             diamonds,
             category,
+            relationType,
             rarity,
             animationType,
             duration,
@@ -250,6 +251,9 @@ export const createGift = async (req: AuthRequest, res: Response) => {
             cost: diamondVal,
             price: diamondVal,
             category: category || 'Popular',
+            relationType: ['none', 'cp', 'bestfriend', 'brother_sister'].includes(String(relationType || ''))
+                ? String(relationType)
+                : 'none',
             rarity: rarity || 'common',
             animationType: animationType || 'NORMAL',
             duration: duration ? Number(duration) : 2500,

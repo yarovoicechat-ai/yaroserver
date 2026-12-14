@@ -8,6 +8,7 @@ import { TransactionType } from '../constants/user';
 import { giftSettlement, GIFT_COMMISSION_PERCENT } from '../utils/giftSettlement';
 import { capturePKGift, notifyPKGift } from '../services/roomPk.service';
 import { recordRoomEventGiftSending } from '../controllers/roomEventController';
+import { recordRelationshipGiftExp } from '../controllers/couple.controller';
 import { broadcastGiftSuccess } from './gift.socket';
 import { LevelService } from '../services/level.service';
 import { RoomTaskService } from '../services/roomTask.service';
@@ -626,6 +627,20 @@ export class GiftService {
       await recordRoomEventGiftSending(String(roomId), String(sender._id), totalDiamonds).catch((error) =>
         console.warn('[RoomEvent] Gift sending track warning:', error?.message)
       );
+    }
+    if (totalDiamonds > 0 && Array.isArray(receivers) && receivers.length > 0) {
+      const perReceiverSpent = Math.floor(totalDiamonds / receivers.length) || totalDiamonds;
+      for (const rec of receivers) {
+        await recordRelationshipGiftExp(
+          String(sender._id),
+          String(rec._id),
+          gift,
+          perReceiverSpent,
+          roomId ? String(roomId) : undefined
+        ).catch((error) =>
+          console.warn('[Relationship] Gift EXP track warning:', error?.message)
+        );
+      }
     }
     try {
       await CoinsTransaction.create({

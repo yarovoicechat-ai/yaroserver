@@ -7,6 +7,7 @@ export interface IGift extends Document {
     mediaType?: 'image' | 'gif' | 'webp' | 'svg' | 'svga';
     cost: number; // Cost in coins
     category?: string;
+    relationType?: 'none' | 'cp' | 'bestfriend' | 'brother_sister';
     isActive: boolean;
     price?: number;
     slug?: string;
@@ -42,6 +43,12 @@ const giftSchema = new Schema<IGift>(
         },
         cost: { type: Number, required: true },
         category: { type: String, default: 'Standard' },
+        relationType: {
+            type: String,
+            enum: ['none', 'cp', 'bestfriend', 'brother_sister'],
+            default: 'none',
+            index: true,
+        },
         isActive: { type: Boolean, default: true },
     },
     { timestamps: true, strict: false }
