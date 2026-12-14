@@ -430,7 +430,7 @@ export async function checkPermission(room: any, user: any) {
   if (authUserId && mongoose.Types.ObjectId.isValid(authUserId)) userLookup.push({ _id: authUserId });
   if (numericUserId) userLookup.push({ userId: numericUserId });
 
-  const userDoc = userLookup.length > 0 ? await User.findOne({ $or: userLookup }).select('isBlocked isDeleted role isGlobalRoomManager officialPowers').lean() : null;
+  const userDoc = userLookup.length > 0 ? await User.findOne({ $or: userLookup }).select('isBlocked isDeleted role isGlobalRoomManager officialPowers hasVideoAccess canWatchTogether').lean() : null;
 
   if (!userDoc || userDoc.isBlocked || userDoc.isDeleted) {
     throw new RoomWatchError('User account not found or blocked', 403);
@@ -455,12 +455,34 @@ export async function checkPermission(room: any, user: any) {
     dynamicRoomAdmin = [...(authUserId ? [authUserId] : []), ...(numericUserId ? [numericUserId] : [])].some(id => adminIds.includes(id));
   } catch {}
   const roleStr = String(userDoc.role || '').toLowerCase();
-  const isSystemAdmin = ['owner', 'admin', 'superadmin', 'super_admin', 'operator'].includes(roleStr);
+  const isOfficialRole = ['owner', 'admin', 'superadmin', 'super_admin', 'operator', 'official'].includes(roleStr);
   const powers = explicitRoomPowers(userDoc, roomIds);
   const hasScopedWatchPower = Boolean(isRoomAllowedForPowers(userDoc, roomIds) && ((userDoc as any).officialPowers?.canWatchTogether || (userDoc as any).officialPowers?.hasVideoAccess));
-  const hasVideoPermission = Boolean(isRoomOwner || isRoomAdmin || dynamicRoomAdmin || isSystemAdmin || powers.isGlobalRoomManager || powers.isFullPower || hasScopedWatchPower);
-  if (!hasVideoPermission) {
-    throw new RoomWatchError('Video Access Denied: Only this room owner, room admin, or authorized official power can control videos.', 403);
+  const isOfficialOverride = Boolean(isOfficialRole || powers.isGlobalRoomManager || powers.isFullPower || hasScopedWatchPower);
+
+  // Official IDs can play video in ANY room type
+  if (isOfficialOverride) {
+    return { hasVideoAccess: true };
+  }
+
+  // Regular room owners / hosts / room admins can ONLY play video inside a Video-type room
+  const isVideoRoomType =
+    String(room?.roomType || '').toLowerCase() === 'video' ||
+    /video/i.test(String(room?.category || ''));
+
+  if (!isVideoRoomType) {
+    throw new RoomWatchError(
+      'Video sirf Video Type room me hi play ho sakta hai. Official ID hi kisi bhi room type me video chala sakti hai.',
+      403
+    );
+  }
+
+  const hasRoomControl = Boolean(isRoomOwner || isRoomAdmin || dynamicRoomAdmin);
+  if (!hasRoomControl) {
+    throw new RoomWatchError(
+      'Video Access Denied: Only this Video room owner, room admin, or Official ID can control videos.',
+      403
+    );
   }
 
   return { hasVideoAccess: true };

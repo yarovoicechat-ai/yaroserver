@@ -431,6 +431,7 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
         participantAvatars: participantAvatars.slice(0, 8),
         onlineCount: String(onlineCount),
         category: r.category || 'Chat 💬',
+        roomType: resolveRoomType((r as any).roomType, r.category),
         mode: lockExpired ? 'Public' : (r.mode || 'Public'),
         isLocked: Boolean(!lockExpired && (r as any).isLocked && (r as any).pinHash),
         hasPin: Boolean(!lockExpired && (r as any).pinHash),
@@ -552,6 +553,7 @@ export const getMyVoiceRoom = async (req: any, res: Response) => {
           hostEquippedFrameAsset: owner.equippedFrameAsset || null,
           onlineCount: '0',
           category: room.category || 'Chat 💬',
+          roomType: resolveRoomType((room as any).roomType, room.category),
           mode: (room as any).mode || 'Public',
           isLocked: Boolean((room as any).isLocked && (room as any).pinHash),
           hasPin: Boolean((room as any).pinHash),
@@ -566,6 +568,18 @@ export const getMyVoiceRoom = async (req: any, res: Response) => {
   }
 };
 
+const resolveRoomType = (rawType?: any, rawCategory?: any): 'chat' | 'music' | 'dating' | 'gaming' | 'chill' | 'pk' | 'video' => {
+  const t = String(rawType || '').trim().toLowerCase();
+  const c = String(rawCategory || '').trim().toLowerCase();
+  if (t === 'video' || /video/.test(c)) return 'video';
+  if (t === 'pk' || /\bpk\b/.test(c)) return 'pk';
+  if (t === 'music' || /music/.test(c)) return 'music';
+  if (t === 'dating' || /dating/.test(c)) return 'dating';
+  if (t === 'gaming' || /gaming/.test(c)) return 'gaming';
+  if (t === 'chill' || /chill/.test(c)) return 'chill';
+  return 'chat';
+};
+
 export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
   try {
     const user = req.user;
@@ -575,10 +589,35 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
     const isGlobalManager = (await getUserOfficialPowers(String(user.id || user._id)))?.isGlobalRoomManager === true;
 
     const roomChannelId = String(user.userId || user.meethiId || user.id || user._id);
-    const { title, about, coverImage, category, seatCount, mode, pin, themeId, themeAsset, seatSkinId, seatSkinAsset } = req.body || {};
+    const { title, about, coverImage, category, roomType: reqRoomType, seatCount, mode, pin, themeId, themeAsset, seatSkinId, seatSkinAsset } = req.body || {};
     const roomPin = String(pin || '').trim();
     if (roomPin && !/^\d{4}$/.test(roomPin)) {
       return res.status(400).json({ success: false, message: 'Room PIN must contain exactly 4 digits.' });
+    }
+
+    const requestedRoomType = resolveRoomType(reqRoomType, category);
+    if (requestedRoomType === 'video') {
+      const authId = String(user.id || user._id || '').trim();
+      const dbUser: any = mongoose.Types.ObjectId.isValid(authId)
+        ? await User.findById(authId).select('role hasVideoAccess canWatchTogether isGlobalRoomManager officialPowers').lean()
+        : null;
+      const roleStr = String(dbUser?.role || user.role || '').toLowerCase();
+      const canOpenVideoRoom = Boolean(
+        ['owner', 'admin', 'superadmin', 'super_admin', 'operator', 'official'].includes(roleStr) ||
+        dbUser?.isGlobalRoomManager ||
+        dbUser?.officialPowers?.isFullPower ||
+        dbUser?.officialPowers?.hasVideoAccess ||
+        dbUser?.officialPowers?.canWatchTogether ||
+        dbUser?.hasVideoAccess ||
+        dbUser?.canWatchTogether
+      );
+      if (!canOpenVideoRoom) {
+        return res.status(403).json({
+          success: false,
+          code: 'VIDEO_ROOM_LOCKED',
+          message: 'Video room type is locked. Admin Panel se Video Room permission grant hone par hi Video type room open hoga.',
+        });
+      }
     }
 
     let room: any = null;
@@ -631,13 +670,16 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
       const currentRaw = await redis.get(`voice_room:${normalizeRoomId(room.channelName)}`);
       if (currentRaw) resizedState = resizeRoomSeats(JSON.parse(currentRaw), seatCount);
     }
+    const finalCategory = category || room?.category || (requestedRoomType === 'video' ? 'Video 🎬' : requestedRoomType === 'pk' ? 'PK ⚔️' : 'Chat 💬');
+    const finalRoomType = resolveRoomType(reqRoomType || (room as any)?.roomType, finalCategory);
     if (!room) {
       const generatedRoomId = await getNextRoomId();
       room = await Room.create({
         title: title || (user.name ? `${user.name}'s Party Club 🎶` : 'My Voice Party 🎵'),
         channelName: generatedRoomId,
         ownerId: user.id || user._id,
-        category: category || 'Chat 💬',
+        category: finalCategory,
+        roomType: finalRoomType,
         seatCount: seatCount || 8,
         coverImage: coverImage || user.image || '',
         about: typeof about === 'string' ? about : '',
@@ -653,6 +695,7 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
       if (typeof about === 'string') (room as any).about = about;
       if (coverImage) (room as any).coverImage = coverImage;
       if (category) room.category = category;
+      (room as any).roomType = finalRoomType;
       if (seatCount) (room as any).seatCount = seatCount;
       (room as any).isLocked = isLocked;
       (room as any).lockExpiresAt = isLocked ? grantedLockExpiresAt : null;
@@ -676,6 +719,8 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
         if (themeAsset) state.themeAsset = themeAsset;
         if (seatSkinId) state.seatSkinId = seatSkinId;
         if (seatSkinAsset) state.seatSkinAsset = seatSkinAsset;
+        state.category = room.category || finalCategory;
+        state.roomType = (room as any).roomType || finalRoomType;
         state.isLocked = isLocked;
         state.hasPin = Boolean(isLocked && room.pinHash);
         state.mode = isLocked ? 'Private (PIN)' : (mode || 'Public');
@@ -727,6 +772,7 @@ export const createOrUpdateMyVoiceRoom = async (req: any, res: Response) => {
       hostEquippedFrameAsset: user.equippedFrameAsset || null,
       onlineCount: '0',
       category: room.category || 'Chat 💬',
+      roomType: resolveRoomType((room as any).roomType, room.category),
       mode: (room as any).mode || 'Public',
       isLocked: Boolean((room as any).isLocked && (room as any).pinHash),
       hasPin: Boolean((room as any).pinHash),

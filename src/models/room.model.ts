@@ -6,6 +6,7 @@ export interface IRoom extends Document {
     ownerId: mongoose.Types.ObjectId;
     isLocked: boolean;
     category: string;
+    roomType?: 'chat' | 'music' | 'dating' | 'gaming' | 'chill' | 'pk' | 'video';
     tags: string[];
     members: mongoose.Types.ObjectId[];
     coverImage?: string;
@@ -52,6 +53,12 @@ const RoomSchema = new Schema<IRoom>({
     ownerId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     isLocked: { type: Boolean, default: false },
     category: { type: String, default: 'General' },
+    roomType: {
+        type: String,
+        enum: ['chat', 'music', 'dating', 'gaming', 'chill', 'pk', 'video'],
+        default: 'chat',
+        index: true,
+    },
     tags: [{ type: String }],
     members: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     coverImage: { type: String, default: '' },
