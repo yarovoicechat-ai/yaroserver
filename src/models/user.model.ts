@@ -6,7 +6,14 @@ import { ACCOUNT_IDENTITY_INDEXES } from "../utils/accountScope";
 
 const DeviceSchema = new Schema(
   {
-    createdDeviceId: { type: String, required: true },
+    createdDeviceId: {
+      type: String,
+      // Legacy / panel / Google-login accounts may reach save() with a device object that
+      // lacks createdDeviceId; never block the whole user save for it.
+      default: function (this: any) {
+        return String(this?.currentDeviceId || (this?.loggedInDeviceIds && this.loggedInDeviceIds[0]) || 'UNKNOWN_DEVICE');
+      },
+    },
     currentDeviceId: { type: String, default: "" },
     loggedInDeviceIds: { type: [String], default: [] },
     ipAddress: { type: String, default: "" },
