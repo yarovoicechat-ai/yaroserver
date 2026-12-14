@@ -226,6 +226,7 @@ export const getEventVolunteerStatus = async (req: AuthRequest, res: Response) =
                 .select('_id title tag roomId channelName totalCoinsSent uniqueSenders status startAt endAt createdAt imageUrl')
                 .sort({ createdAt: -1 })
                 .limit(200)
+                .allowDiskUse(true)
                 .lean(),
             EventVolunteerClaim.find({ userId: user._id }).lean(),
             SystemConfig.findOne({ key: 'global_config' })
@@ -382,6 +383,7 @@ export const claimEventVolunteerTask = async (req: AuthRequest, res: Response) =
             })
                 .select('_id totalCoinsSent uniqueSenders')
                 .sort({ createdAt: 1 })
+                .allowDiskUse(true)
                 .lean();
 
             const valid = qualifying.filter(
@@ -418,6 +420,7 @@ export const claimEventVolunteerTask = async (req: AuthRequest, res: Response) =
             })
                 .select('_id totalCoinsSent uniqueSenders')
                 .sort({ createdAt: 1 })
+                .allowDiskUse(true)
                 .lean();
 
             const valid = qualifying.filter(

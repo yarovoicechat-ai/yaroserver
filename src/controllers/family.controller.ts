@@ -76,8 +76,19 @@ const syncWeekWindowOnDoc = (family: any): boolean => {
 };
 
 const buildWeeklySupportData = (family: any, currentUserId?: string) => {
+  const computeBreakdown = (bonus: number) => ({
+    leaderCoins: Math.round(bonus * 0.08),
+    top1: Math.round(bonus * 0.31),
+    top2: Math.round(bonus * 0.23),
+    top3: Math.round(bonus * 0.15),
+    top4to6: Math.round(bonus * 0.045),
+    top7to10: Math.round(bonus * 0.022),
+    top11to15: Math.round(bonus * 0.014),
+    top16to20: Math.round(bonus * 0.009),
+  });
+
   const weekContrib = Number(family?.weeklyCoins || family?.diamondsEarned || 0);
-  const lastContrib = Number(family?.lastWeekCoins || Math.floor(weekContrib * 0.45));
+  const lastContrib = Number(family?.lastWeekCoins || 0);
   const tiers = [
     { lv: 1, req: 0, bonus: 100000 },
     { lv: 2, req: 500000, bonus: 500000 },
@@ -96,6 +107,13 @@ const buildWeeklySupportData = (family: any, currentUserId?: string) => {
     if (weekContrib >= tiers[i].req) {
       currentTier = tiers[i];
       nextTier = tiers[i + 1] || tiers[i];
+      break;
+    }
+  }
+  let lastTier = tiers[0];
+  for (let i = tiers.length - 1; i >= 0; i--) {
+    if (lastContrib >= tiers[i].req) {
+      lastTier = tiers[i];
       break;
     }
   }
@@ -122,20 +140,22 @@ const buildWeeklySupportData = (family: any, currentUserId?: string) => {
 
   return {
     supportLevel: currentTier.lv,
+    lastWeekSupportLevel: lastContrib > 0 ? lastTier.lv : 0,
     totalBonus,
     thisWeekContribution: weekContrib,
     lastWeekContribution: lastContrib,
     nextLevelTarget: nextTier.req || 1200000000,
     weekEndsAt: getCurrentWeekWindow().weekEndsAt,
-    rewardBreakdown: {
-      leaderCoins: Math.round(totalBonus * 0.08),
-      top1: Math.round(totalBonus * 0.31),
-      top2: Math.round(totalBonus * 0.23),
-      top3: Math.round(totalBonus * 0.15),
-      top4to6: Math.round(totalBonus * 0.045),
-      top7to10: Math.round(totalBonus * 0.022),
-      top11to15: Math.round(totalBonus * 0.014),
-      top16to20: Math.round(totalBonus * 0.009),
+    rewardBreakdown: computeBreakdown(totalBonus),
+    lastWeekRewardBreakdown: lastContrib > 0 ? computeBreakdown(lastTier.bonus) : {
+      leaderCoins: 0,
+      top1: 0,
+      top2: 0,
+      top3: 0,
+      top4to6: 0,
+      top7to10: 0,
+      top11to15: 0,
+      top16to20: 0,
     },
     topSupporters,
     lastWeekSupporters,
@@ -250,20 +270,67 @@ const formatFamilyRooms = async (memberIds: any[]) => {
   }
 };
 
+const LEGACY_DUMMY_UNSPLASH_URLS = new Set([
+  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200',
+  'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800',
+  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200',
+  'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800',
+  'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=200',
+  'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=200',
+  'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=800',
+  'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=200',
+]);
+
+const sanitizeFamilyMediaUrl = (url: unknown): string => {
+  const s = String(url || '').trim();
+  if (!s || LEGACY_DUMMY_UNSPLASH_URLS.has(s)) return '';
+  return s;
+};
+
 const normalizeFamilyDoc = (fam: any) => {
   if (!fam) return fam;
   const membersArr = Array.isArray(fam.members) ? fam.members : [];
-  const memberAvatars = membersArr
-    .map((m: any) => (typeof m === 'object' ? m.avatar || m.image || '' : ''))
+  const coLeadersArr = Array.isArray(fam.coLeaders) ? fam.coLeaders : [];
+  const candidateObjects: any[] = [];
+  const seenIds = new Set<string>();
+  for (const person of [fam.leader, ...coLeadersArr, ...membersArr]) {
+    if (!person || typeof person !== 'object') continue;
+    const pid = String(person._id || person.userId || '');
+    if (pid && seenIds.has(pid)) continue;
+    if (pid) seenIds.add(pid);
+    candidateObjects.push(person);
+  }
+  const memberAvatars = candidateObjects
+    .map((m: any) => sanitizeFamilyMediaUrl(m.avatar || m.image))
     .filter(Boolean)
     .slice(0, 6);
+  const memberProfiles = candidateObjects
+    .map((m: any) => ({
+      _id: m._id,
+      userId: m.userId,
+      name: m.name,
+      avatar: sanitizeFamilyMediaUrl(m.avatar),
+      image: sanitizeFamilyMediaUrl(m.image),
+      gender: m.gender,
+    }))
+    .slice(0, 6);
+  const cleanAvatar =
+    sanitizeFamilyMediaUrl(fam.avatar) ||
+    sanitizeFamilyMediaUrl(fam.cover) ||
+    (fam.leader && typeof fam.leader === 'object' ? sanitizeFamilyMediaUrl(fam.leader.avatar || fam.leader.image) : '') ||
+    memberAvatars[0] ||
+    '';
+  const cleanCover = sanitizeFamilyMediaUrl(fam.cover) || cleanAvatar;
   return {
     ...fam,
+    avatar: cleanAvatar,
+    cover: cleanCover,
     badge: fam.badgeText || fam.badge || 'YARO',
     badgeText: fam.badgeText || fam.badge || 'YARO',
     badgeColor: fam.badgeColor || '#8B5CF6',
-    status: fam.approvalStatus || (fam.isActive ? 'approved' : 'pending'),
+    status: fam.approvalStatus || (fam.isActive !== false ? 'approved' : 'pending'),
     memberAvatars,
+    memberProfiles,
     weeklyCoins: Number(fam.weeklyCoins ?? fam.diamondsEarned ?? 0),
     lastWeekCoins: Number(fam.lastWeekCoins ?? 0),
     weeklyExp: Number(fam.weeklyExp ?? 0),
@@ -380,90 +447,19 @@ export const creditFamilyContribution = async (
 
 export const SeededLevelConfigNote = true;
 
-// Seed default approved families if collection is empty
-const seedDefaultFamilies = async () => {
-  const count = await Family.countDocuments();
-  if (count === 0) {
-    const adminUser = await User.findOne({}).select('_id');
-    const leaderId = adminUser ? adminUser._id : null;
-    if (leaderId) {
-      await Family.create([
-        {
-          name: 'Royal Emperors',
-          badgeText: 'ROYAL',
-          avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200',
-          cover: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800',
-          notice: 'Top clan in Yaro. Only elite gifters and high-level callers allowed!',
-          slogan: 'Conquer the throne, rule the night!',
-          level: 4,
-          exp: 58000,
-          ranking: 1,
-          diamondsEarned: 1500000,
-          leader: leaderId,
-          coLeaders: [],
-          members: [leaderId],
-          memberCount: 28,
-          maxMembers: 100,
-          approvalStatus: 'approved',
-          isActive: true,
-          diamondsPaidForCreation: 10000,
-        },
-        {
-          name: 'Galaxy Warriors',
-          badgeText: 'GLXY',
-          avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200',
-          cover: 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800',
-          notice: 'Reaching for the stars! Friendly community with daily voice parties.',
-          slogan: 'Shine brighter than the cosmos!',
-          level: 3,
-          exp: 24500,
-          ranking: 2,
-          diamondsEarned: 890000,
-          leader: leaderId,
-          coLeaders: [],
-          members: [leaderId],
-          memberCount: 19,
-          maxMembers: 70,
-          approvalStatus: 'approved',
-          isActive: true,
-          diamondsPaidForCreation: 10000,
-        },
-        {
-          name: 'Sweet Harmony',
-          badgeText: 'HARM',
-          avatar: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=200',
-          cover: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=800',
-          notice: 'Music, singing and friendship. Join our cozy rooms every evening!',
-          slogan: 'Melodies that bind our souls.',
-          level: 2,
-          exp: 7200,
-          ranking: 3,
-          diamondsEarned: 420000,
-          leader: leaderId,
-          coLeaders: [],
-          members: [leaderId],
-          memberCount: 14,
-          maxMembers: 40,
-          approvalStatus: 'approved',
-          isActive: true,
-          diamondsPaidForCreation: 10000,
-        },
-      ]);
-    }
-  }
-};
+// Seed function intentionally removed to avoid creating dummy/placeholder families
+const seedDefaultFamilies = async () => {};
 
 /**
  * Get all approved active families for Ranking / Explore screen
  */
 export const getFamilies = async (req: Request, res: Response) => {
   try {
-    await seedDefaultFamilies();
     const { search, limit = 50 } = req.query;
 
     const filter: any = {
       approvalStatus: 'approved',
-      isActive: true,
+      isActive: { $ne: false },
     };
 
     if (search && typeof search === 'string' && search.trim()) {
@@ -476,7 +472,7 @@ export const getFamilies = async (req: Request, res: Response) => {
 
     const families = await Family.find(filter)
       .populate('leader', FAMILY_USER_FIELDS)
-      .populate('members', 'avatar image name userId level svipLevel')
+      .populate('members', 'avatar image gender name userId level svipLevel')
       .sort({ ranking: 1, weeklyCoins: -1, diamondsEarned: -1, level: -1 })
       .limit(Number(limit))
       .lean();
@@ -721,8 +717,8 @@ export const createFamily = async (req: any, res: Response) => {
       badgeText: finalBadge,
       notice: finalNotice,
       slogan: slogan || finalNotice,
-      avatar: avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200',
-      cover: cover || 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800',
+      avatar: avatar ? String(avatar).trim() : sanitizeFamilyMediaUrl((req.user as any)?.avatar || (req.user as any)?.image || ''),
+      cover: cover ? String(cover).trim() : '',
       leader: userId,
       members: [userId],
       coLeaders: [],
@@ -1776,7 +1772,6 @@ export const getSupportRoom = async (req: Request, res: Response) => {
 // Admin Controller Functions
 export const adminGetFamilies = async (req: Request, res: Response) => {
   try {
-    await seedDefaultFamilies();
     const { status } = req.query;
     const filter: any = {};
     if (status && typeof status === 'string' && status !== 'all') {
@@ -1866,8 +1861,8 @@ export const adminCreateFamily = async (req: any, res: Response) => {
       name: cleanName,
       badgeText: String(badgeText || badge || 'YARO').trim().toUpperCase().slice(0, 8),
       badgeColor: badgeColor || '#8B5CF6',
-      avatar: avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200',
-      cover: cover || 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800',
+      avatar: avatar ? String(avatar).trim() : '',
+      cover: cover ? String(cover).trim() : '',
       slogan: slogan || 'United we rise, together we conquer!',
       notice: notice || slogan || 'Welcome to our Family! Let us conquer the leaderboards together.',
       familyRoomId: familyRoomId ? String(familyRoomId).trim() : '',

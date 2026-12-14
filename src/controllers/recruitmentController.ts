@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { deriveHiringScope, validateManagerDocuments } from '../utils/hiringScope';
 import { canActorHireRole } from '../utils/roleHiringRules';
 import { RecruitmentApplication, RecruitmentRole, ApplicationStatus } from '../models/recruitmentApplication.model';
@@ -651,9 +652,9 @@ export const getAdminApplications = async (req: Request, res: Response) => {
 export const getApplicationById = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
-        const application = await RecruitmentApplication.findOne({
-            $or: [{ _id: id }, { applicationId: id }]
-        }).lean();
+        const orConds: any[] = [{ applicationId: id }];
+        if (mongoose.Types.ObjectId.isValid(id)) orConds.unshift({ _id: id });
+        const application = await RecruitmentApplication.findOne({ $or: orConds }).lean();
 
         if (!application) {
             return sendResponse(res, 404, false, 'Application not found');
@@ -684,9 +685,28 @@ export const updateApplicationStatus = async (req: Request, res: Response) => {
             return sendResponse(res, 400, false, 'Password must be 8 to 128 characters');
         }
 
-        const application = await RecruitmentApplication.findOne({
-            $or: [{ _id: id }, { applicationId: id }]
-        });
+        const orConds: any[] = [{ applicationId: id }];
+        if (mongoose.Types.ObjectId.isValid(id)) orConds.unshift({ _id: id });
+        let application = await RecruitmentApplication.findOne({ $or: orConds });
+
+        if (!application && mongoose.Types.ObjectId.isValid(id)) {
+            const emsReq: any = await RequestModel.findById(id).lean();
+            if (emsReq) {
+                const reqData = emsReq.data || {};
+                const appOr: any[] = [];
+                if (reqData.recruitmentAppId && mongoose.Types.ObjectId.isValid(String(reqData.recruitmentAppId))) {
+                    appOr.push({ _id: reqData.recruitmentAppId });
+                }
+                if (reqData.applicationId) appOr.push({ applicationId: String(reqData.applicationId) });
+                if (reqData.mithiChatId) appOr.push({ applicationId: String(reqData.mithiChatId) });
+                if (reqData.meethiChatId) appOr.push({ applicationId: String(reqData.meethiChatId) });
+                const appEmail = String(reqData.email || reqData.officialEmail || '').trim().toLowerCase();
+                if (appEmail) appOr.push({ 'applicant.email': appEmail });
+                if (appOr.length > 0) {
+                    application = await RecruitmentApplication.findOne({ $or: appOr });
+                }
+            }
+        }
 
         if (!application) {
             return sendResponse(res, 404, false, 'Application not found');
@@ -701,7 +721,11 @@ export const updateApplicationStatus = async (req: Request, res: Response) => {
         }
 
         if (status === 'approved') {
-            const sponsor = application.referrer?.referrerId ? await User.findById(application.referrer.referrerId).lean() : null;
+            const sponsor = application.referrer?.referrerId
+                ? await User.findById(application.referrer.referrerId).lean()
+                : (currentUser?.id || currentUser?._id
+                    ? await User.findById(currentUser.id || currentUser._id).lean()
+                    : { role: currentUser?.role });
             try {
                 deriveHiringScope(sponsor, application.role, { ...application.roleData, country: application.applicant.country });
                 validateManagerDocuments(application.role, application.documents);
@@ -807,9 +831,9 @@ export const addReviewNote = async (req: Request, res: Response) => {
             return sendResponse(res, 400, false, 'Note text is required');
         }
 
-        const application = await RecruitmentApplication.findOne({
-            $or: [{ _id: id }, { applicationId: id }]
-        });
+        const noteOrConds: any[] = [{ applicationId: id }];
+        if (mongoose.Types.ObjectId.isValid(id)) noteOrConds.unshift({ _id: id });
+        const application = await RecruitmentApplication.findOne({ $or: noteOrConds });
 
         if (!application) {
             return sendResponse(res, 404, false, 'Application not found');

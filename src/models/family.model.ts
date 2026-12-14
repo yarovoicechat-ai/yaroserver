@@ -84,11 +84,11 @@ const FamilySchema = new Schema<IFamily>(
     badgeColor: { type: String, default: '#8B5CF6' },
     avatar: {
       type: String,
-      default: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200',
+      default: '',
     },
     cover: {
       type: String,
-      default: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800',
+      default: '',
     },
     notice: { type: String, default: 'Welcome to our Family! Let us conquer the leaderboards together.' },
     slogan: { type: String, default: 'United we rise, together we conquer!' },

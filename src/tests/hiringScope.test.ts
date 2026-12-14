@@ -51,6 +51,12 @@ test('resume and selfie holding ID are both required', () => {
   for (const role of ['country-manager', 'stateManager']) {
     for (const docs of [[], [resume], [selfie]]) assert.throws(() => validateManagerDocuments(role, docs), /mandatory/);
     assert.doesNotThrow(() => validateManagerDocuments(role, [resume, selfie]));
+    assert.doesNotThrow(() =>
+      validateManagerDocuments(role, [
+        { documentType: 'Resume', url: '/uploads/docs/resume.pdf' },
+        { documentType: 'SelfieWithIdCard', url: 'http://api.yaroapp.in/uploads/selfie.jpg' },
+      ])
+    );
   }
 });
 test('manager approval requires subordinate role and matching branch', () => {

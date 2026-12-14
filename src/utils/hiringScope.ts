@@ -39,6 +39,6 @@ export function deriveHiringScope(sponsor: any, targetRole: string, location: an
 }
 export function validateManagerDocuments(role: string, documents: any[]) {
   if (!isManager(role)) return;
-  const has = (type: string) => documents.some(d => d && token(d.documentType).replace(/[ _-]/g, '') === type && typeof d.url === 'string' && (d.url.startsWith('https://') || d.url.startsWith('data:')));
+  const has = (type: string) => documents.some(d => d && token(d.documentType).replace(/[ _-]/g, '') === type && typeof d.url === 'string' && (d.url.startsWith('https://') || d.url.startsWith('http://') || d.url.startsWith('/uploads/') || d.url.startsWith('data:')));
   if (!has('resume') || !has('selfiewithidcard')) throw new Error('Resume and selfie with ID card are mandatory for managers.');
 }

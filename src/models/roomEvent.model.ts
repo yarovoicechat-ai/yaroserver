@@ -50,7 +50,11 @@ const RoomEventSchema = new Schema<IRoomEvent>({
 }, { timestamps: true });
 
 RoomEventSchema.index({ roomId: 1, status: 1, startAt: 1 });
+RoomEventSchema.index({ roomId: 1, status: 1, createdAt: -1 });
+RoomEventSchema.index({ subscribers: 1, status: 1, startAt: 1 });
+RoomEventSchema.index({ createdBy: 1, status: 1, createdAt: -1 });
 RoomEventSchema.index({ createdBy: 1, createdAt: -1 });
+RoomEventSchema.index({ createdBy: 1, createdAt: 1 });
 // The admin review queue sorts across all rooms; keep that sort index-backed.
 RoomEventSchema.index({ createdAt: -1 });
 RoomEventSchema.index({ status: 1, createdAt: -1 });

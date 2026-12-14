@@ -727,20 +727,29 @@ export const createRequest = async (req: AuthRequest, res: Response) => {
 const ROLE_TO_REQ_TYPE_MAP: Record<string, string> = {
   admin: 'Admin Request',
   'country-manager': 'Country Manager Request',
+  country_manager: 'Country Manager Request',
   countryManager: 'Country Manager Request',
   'state-manager': 'State Manager Request',
+  state_manager: 'State Manager Request',
   stateManager: 'State Manager Request',
   'bd-leader': 'BD Leader Request',
+  bd_leader: 'BD Leader Request',
   bdLeader: 'BD Leader Request',
   bd: 'BD Request',
   operator: 'Operator Request',
   'super-admin': 'Super Admin Request',
+  super_admin: 'Super Admin Request',
   superAdmin: 'Super Admin Request',
   agency: 'Agency Request',
   'customer-service': 'Customer Support Request',
+  customer_service: 'Customer Support Request',
+  'customer-support': 'Customer Support Request',
+  customer_support: 'Customer Support Request',
   customerSupport: 'Customer Support Request',
   host: 'Host Request',
   seller: 'Seller Request',
+  'coin-seller': 'Seller Request',
+  coin_seller: 'Seller Request',
   coinSeller: 'Seller Request',
 };
 
@@ -805,6 +814,8 @@ async function syncPendingRequestsAndPanelUsers() {
           referralOwner: app.referrer?.referrerName || '',
           referralRole: app.referrer?.referrerRole || '',
           data: {
+            recruitmentAppId: String(app._id),
+            applicationId: app.applicationId,
             name: app.applicant?.name || app.roleData?.name || app.roleData?.fullName || 'Applicant',
             email,
             phoneNumber: app.applicant?.phone || app.roleData?.phone || app.roleData?.mobileNo || '',
@@ -1266,10 +1277,157 @@ export const listRequests = async (req: AuthRequest, res: Response) => {
   }
 };
 
+const resolveOrSyncRequestById = async (rawId: string): Promise<any | null> => {
+  const id = String(rawId || '').trim();
+  if (!id) return null;
+
+  const isObjId = mongoose.Types.ObjectId.isValid(id);
+  if (isObjId) {
+    const direct = await RequestModel.findById(id);
+    if (direct) return direct;
+
+    const byRef = await RequestModel.findOne({
+      $or: [
+        { 'data.recruitmentAppId': id },
+        { createdUserId: id },
+      ],
+    });
+    if (byRef) return byRef;
+  }
+
+  const byIdentifier = await RequestModel.findOne({
+    $or: [
+      { 'data.applicationId': id },
+      { 'data.mithiChatId': id },
+      { 'data.meethiChatId': id },
+      { roleCode: id },
+    ],
+  });
+  if (byIdentifier) return byIdentifier;
+
+  const recOr: any[] = [{ applicationId: id }];
+  if (isObjId) recOr.unshift({ _id: id });
+  const app: any = await RecruitmentApplication.findOne({ $or: recOr }).lean();
+  if (!app) return null;
+
+  const appEmail = String(app.applicant?.email || app.roleData?.email || app.roleData?.officialEmail || '').trim().toLowerCase();
+  const existingOr: any[] = [
+    { 'data.recruitmentAppId': String(app._id) },
+    ...(app.applicationId ? [
+      { 'data.applicationId': app.applicationId },
+      { 'data.mithiChatId': app.applicationId },
+      { 'data.meethiChatId': app.applicationId },
+    ] : []),
+  ];
+  if (appEmail) {
+    existingOr.push({ 'data.email': appEmail, role: app.role });
+  }
+  const existingLinked = await RequestModel.findOne({ $or: existingOr });
+  if (existingLinked) {
+    if (!existingLinked.data?.recruitmentAppId) {
+      existingLinked.data = { ...(existingLinked.data || {}), recruitmentAppId: String(app._id), applicationId: app.applicationId };
+      existingLinked.markModified('data');
+      await existingLinked.save().catch(() => null);
+    }
+    return existingLinked;
+  }
+
+  const normKey = normalizeRoleKey(app.role || '');
+  const reqType = ROLE_TO_REQ_TYPE_MAP[app.role] || ROLE_TO_REQ_TYPE_MAP[normKey] || `${app.role || 'Staff'} Request`;
+  const workflowSteps = ROLE_APPROVAL_CONFIG[normKey]?.steps ? [...ROLE_APPROVAL_CONFIG[normKey].steps] : [];
+  const rawYaroId = String(app.applicant?.yaroId || app.applicant?.userId || app.roleData?.yaroId || '').trim();
+  const mappedStatus =
+    app.status === 'approved' || app.status === 'joined'
+      ? RequestStatus.APPROVED
+      : app.status === 'rejected'
+        ? RequestStatus.REJECTED
+        : app.status === 'under_review'
+          ? RequestStatus.UNDER_REVIEW
+          : RequestStatus.PENDING;
+
+  const materialized = await RequestModel.create({
+    requestType: reqType,
+    role: app.role,
+    workflowSteps,
+    referralCode: app.referrer?.code || '',
+    referralUserId: app.referrer?.referrerId ? app.referrer.referrerId.toString() : '',
+    referralOwner: app.referrer?.referrerName || '',
+    referralRole: app.referrer?.referrerRole || '',
+    generatedUserId: rawYaroId && !isNaN(Number(rawYaroId)) ? Number(rawYaroId) : undefined,
+    data: {
+      ...(app.roleData || {}),
+      recruitmentAppId: String(app._id),
+      applicationId: app.applicationId,
+      name: app.applicant?.name || app.roleData?.name || app.roleData?.fullName || 'Applicant',
+      email: appEmail,
+      phoneNumber: app.applicant?.phone || app.roleData?.phone || app.roleData?.mobileNo || '',
+      mobile: app.applicant?.phone || app.roleData?.phone || app.roleData?.mobileNo || '',
+      gender: app.applicant?.gender || app.roleData?.gender || 'other',
+      age: app.applicant?.age ?? app.roleData?.age,
+      country: app.applicant?.country || app.roleData?.country || 'India',
+      state: app.roleData?.state || app.applicant?.state || '',
+      district: app.roleData?.district || app.applicant?.district || '',
+      city: app.applicant?.city || app.roleData?.city || '',
+      address: app.applicant?.address || app.roleData?.address || app.roleData?.fullAddress || '',
+      experience: app.applicant?.experienceYears || app.roleData?.experience || app.roleData?.experienceYears || '',
+      yaroId: rawYaroId || undefined,
+      userId: rawYaroId && !isNaN(Number(rawYaroId)) ? Number(rawYaroId) : undefined,
+      referralCode: app.referrer?.code || app.roleData?.referralCode || '',
+      invitedBy: app.referrer?.referrerName || app.referrer?.code || 'Direct Recruitment Portal',
+      meethiChatId: rawYaroId || app.applicationId,
+      mithiChatId: rawYaroId || app.applicationId,
+      documents: app.documents || [],
+    },
+    status: mappedStatus,
+    createdBy: app.referrer?.referrerId ? app.referrer.referrerId.toString() : 'recruitment_sync',
+    createdByRole: app.referrer?.referrerRole || 'public',
+  });
+  return materialized;
+};
+
+const syncLinkedRecruitmentApplication = async (
+  requestObj: any,
+  setFields: Record<string, any> = {},
+  reviewNote?: { authorName: string; authorId?: any; text: string; statusChange?: string }
+) => {
+  try {
+    const data = requestObj?.data || {};
+    const appEmail = String(data.email || data.officialEmail || data.emailId || '').trim().toLowerCase();
+    const orConds: any[] = [];
+    if (data.recruitmentAppId && mongoose.Types.ObjectId.isValid(String(data.recruitmentAppId))) {
+      orConds.push({ _id: data.recruitmentAppId });
+    }
+    if (data.applicationId) orConds.push({ applicationId: String(data.applicationId) });
+    if (data.mithiChatId) orConds.push({ applicationId: String(data.mithiChatId) });
+    if (data.meethiChatId) orConds.push({ applicationId: String(data.meethiChatId) });
+    if (appEmail) orConds.push({ 'applicant.email': appEmail });
+    if (orConds.length === 0) return;
+
+    const updateDoc: any = {};
+    if (Object.keys(setFields).length > 0) updateDoc.$set = setFields;
+    if (reviewNote) {
+      updateDoc.$push = {
+        reviewNotes: {
+          authorName: reviewNote.authorName,
+          authorId: reviewNote.authorId,
+          text: reviewNote.text,
+          statusChange: reviewNote.statusChange,
+          timestamp: new Date(),
+        },
+      };
+    }
+    if (Object.keys(updateDoc).length > 0) {
+      await RecruitmentApplication.updateMany({ $or: orConds }, updateDoc);
+    }
+  } catch (err) {
+    console.warn('[EMS] Failed syncing linked RecruitmentApplication:', (err as any)?.message || err);
+  }
+};
+
 export const getRequestById = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const request = await RequestModel.findById(id);
+    const request = await resolveOrSyncRequestById(id);
     if (!request) return sendResponse(res, 404, false, 'Request not found.');
 
     if (req.user?.role === 'operator') {
@@ -1459,7 +1617,7 @@ export const updateRequestStatus = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 400, false, `Status must be one of: ${allowed.join(', ')}`);
     }
 
-    const requestObj = await RequestModel.findById(id);
+    const requestObj = await resolveOrSyncRequestById(id);
     if (!requestObj) return sendResponse(res, 404, false, 'Request not found.');
     if (requestObj.status === RequestStatus.APPROVED || requestObj.status === RequestStatus.REJECTED) {
       return sendResponse(res, 400, false, `Cannot change status of ${requestObj.status} request.`);
@@ -1475,6 +1633,11 @@ export const updateRequestStatus = async (req: AuthRequest, res: Response) => {
       remarks: remarks || '',
     });
     await requestObj.save();
+    await syncLinkedRecruitmentApplication(
+      requestObj,
+      { status },
+      { authorName: (actor as any).name || actor.role, authorId: actor.id, text: remarks || `Status updated to ${status}`, statusChange: status }
+    );
 
     await logActivity(
       actor.id.toString(), actor.role,
@@ -1504,7 +1667,7 @@ export const updateRequestPassword = async (req: AuthRequest, res: Response) => 
       return sendResponse(res, 403, false, 'Only Owner can change passwords before approval.');
     }
 
-    const requestObj = await RequestModel.findById(id);
+    const requestObj = await resolveOrSyncRequestById(id);
     if (!requestObj) {
       return sendResponse(res, 404, false, 'Request not found');
     }
@@ -1517,6 +1680,7 @@ export const updateRequestPassword = async (req: AuthRequest, res: Response) => 
     requestObj.data.password = cleanPwd;
     requestObj.markModified('data');
     await requestObj.save();
+    await syncLinkedRecruitmentApplication(requestObj, { 'roleData.password': cleanPwd });
 
     return sendResponse(res, 200, true, 'Request password updated successfully by Owner.');
   } catch (error: any) {
@@ -1530,7 +1694,7 @@ const approveRequestLocked = async (req: AuthRequest, res: Response) => {
     const { comments, password } = req.body;
     const actor = req.user!;
 
-    const requestObj = await RequestModel.findById(id);
+    const requestObj = await resolveOrSyncRequestById(id);
     if (!requestObj) {
       return sendResponse(res, 404, false, 'Request not found.');
     }
@@ -1633,6 +1797,13 @@ const approveRequestLocked = async (req: AuthRequest, res: Response) => {
     }
 
     await requestObj.save();
+    if (!(isDirectApproval || isLastStage)) {
+      await syncLinkedRecruitmentApplication(
+        requestObj,
+        { status: 'under_review' },
+        { authorName: (actor as any).name || actor.role, authorId: actor.id, text: approvalRemarks, statusChange: 'under_review' }
+      );
+    }
     const targetRole = requestObj.role || requestObj.requestType;
     return sendResponse(res, 200, true, 'Approval processed successfully.', {
       request: sanitizeRequestForViewer(requestObj, actor.role),
@@ -1672,7 +1843,7 @@ const rejectRequestLocked = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 400, false, 'Rejection reason must be at least 10 characters long.');
     }
 
-    const requestObj = await RequestModel.findById(id);
+    const requestObj = await resolveOrSyncRequestById(id);
     if (!requestObj) {
       return sendResponse(res, 404, false, 'Request not found.');
     }
@@ -1725,6 +1896,11 @@ const rejectRequestLocked = async (req: AuthRequest, res: Response) => {
     });
 
     await requestObj.save();
+    await syncLinkedRecruitmentApplication(
+      requestObj,
+      { status: 'rejected' },
+      { authorName: (actor as any).name || actor.role, authorId: actor.id, text: rejectReason, statusChange: 'rejected' }
+    );
 
     await logActivity(
       actor.id.toString(),
@@ -1773,7 +1949,7 @@ export const changeRequestRole = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 400, false, 'targetRole is required.');
     }
 
-    const requestObj: any = await RequestModel.findById(id);
+    const requestObj: any = await resolveOrSyncRequestById(id);
     if (!requestObj) {
       return sendResponse(res, 404, false, 'Request not found.');
     }
@@ -1808,6 +1984,11 @@ export const changeRequestRole = async (req: AuthRequest, res: Response) => {
       remarks: `Role ${direction} from ${ROLE_LABELS_MAP[prevRole] || prevRole} to ${ROLE_LABELS_MAP[nextRole] || nextRole}${reason ? ` (${reason})` : ''}`,
     });
     await requestObj.save();
+    await syncLinkedRecruitmentApplication(
+      requestObj,
+      { role: nextRole, 'roleData.role': nextRole },
+      { authorName: (actor as any).name || actor.role, authorId: actor.id, text: `Role ${direction} to ${ROLE_LABELS_MAP[nextRole] || nextRole}` }
+    );
 
     // If an account is already linked or exists with same email/userId, update that user too
     const appEmail = String(requestObj.data?.email || '').trim().toLowerCase();
@@ -1850,7 +2031,7 @@ export const transferRequest = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 403, false, 'Access Denied: Only Owner and Operator can transfer requests.');
     }
 
-    const requestObj: any = await RequestModel.findById(id);
+    const requestObj: any = await resolveOrSyncRequestById(id);
     if (!requestObj) {
       return sendResponse(res, 404, false, 'Request not found.');
     }
@@ -1912,6 +2093,18 @@ export const transferRequest = async (req: AuthRequest, res: Response) => {
     });
 
     await requestObj.save();
+    await syncLinkedRecruitmentApplication(
+      requestObj,
+      newParentUser
+        ? {
+            'referrer.referrerId': String(newParentUser._id),
+            'referrer.referrerName': newParentUser.name || recipient,
+            'referrer.referrerRole': parentRoleCanonical,
+            ...(parentRefCode ? { 'referrer.code': parentRefCode, 'roleData.referralCode': parentRefCode } : {}),
+          }
+        : {},
+      { authorName: (actor as any).name || actor.role, authorId: actor.id, text: `Transferred under ${recipient}. Note: ${noteText}` }
+    );
 
     // If this request has a linked User account, sync its parent hierarchy too
     const linkedOrs: any[] = [];
@@ -2526,6 +2719,7 @@ export const finalizeUserApproval = async (
       },
       {
         $set: {
+          status: 'approved',
           'roleData.password': plainPassword
         }
       }

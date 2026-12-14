@@ -286,6 +286,7 @@ export const getRoomEvents = async (req: AuthRequest, res: Response) => {
             .populate('subscribers', 'userId name userName image gender age')
             .sort({ createdAt: -1 })
             .limit(20)
+            .allowDiskUse(true)
             .lean();
 
         const visibleEvents = events.filter((ev: any) => {
@@ -588,6 +589,7 @@ export const getUserSubscribedEvents = async (req: AuthRequest, res: Response) =
             .populate('createdBy', 'userId name userName image gender age')
             .populate('subscribers', 'userId name userName image gender age')
             .sort({ startAt: 1 })
+            .allowDiskUse(true)
             .lean();
 
         return sendResponse(res, 200, true, "Subscribed events retrieved", { events });
