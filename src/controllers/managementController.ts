@@ -337,9 +337,102 @@ const publishEventToAudience = async (event: any) => {
     return users.length;
 };
 
+export const DEFAULT_WINTER_TOP_REWARDS = [
+    { rank: 1, title: 'Frost Emperor', coins: 500000, rewardText: '500K Coins + Aurora Crown Frame (30d) + Ice Dragon Entry', badge: '👑' },
+    { rank: 2, title: 'Glacier Sovereign', coins: 300000, rewardText: '300K Coins + Crystal Frost Frame (30d) + Snow Wolf Entry', badge: '🥈' },
+    { rank: 3, title: 'Blizzard Noble', coins: 200000, rewardText: '200K Coins + Glacial Halo Frame (15d) + Polar Sled Entry', badge: '🥉' },
+    { rank: 4, title: 'Snowflake Guardian', coins: 120000, rewardText: '120K Coins + Frostbite Frame (15d) + Winter Tag', badge: '❄️' },
+    { rank: 5, title: 'Ice Crystal Knight', coins: 90000, rewardText: '90K Coins + Frostbite Frame (10d) + Winter Tag', badge: '💎' },
+    { rank: 6, title: 'Arctic Voyager', coins: 65000, rewardText: '65K Coins + Snow Glow Frame (7d)', badge: '🧊' },
+    { rank: 7, title: 'Winter Star', coins: 45000, rewardText: '45K Coins + Snow Glow Frame (7d)', badge: '⭐' },
+    { rank: 8, title: 'Frost Runner', coins: 30000, rewardText: '30K Coins + Winter Snowflake Badge (7d)', badge: '🌟' },
+    { rank: 9, title: 'Chill Challenger', coins: 20000, rewardText: '20K Coins + Winter Snowflake Badge (7d)', badge: '✨' },
+    { rank: 10, title: 'Snow Rookie', coins: 10000, rewardText: '10K Coins + Winter Snowflake Badge (5d)', badge: '🎖️' },
+];
+
+export const DEFAULT_CHRISTMAS_TOP_REWARDS = [
+    { rank: 1, title: 'Santa Supreme', coins: 600000, rewardText: '600K Coins + Golden Santa Frame (30d) + Reindeer Sleigh Entry', badge: '🎅' },
+    { rank: 2, title: 'Christmas Royal', coins: 350000, rewardText: '350K Coins + Holly Wreath Frame (30d) + Magic Sleigh Entry', badge: '🎄' },
+    { rank: 3, title: 'Jingle Star', coins: 220000, rewardText: '220K Coins + Candy Cane Frame (15d) + Festive Bells Entry', badge: '🔔' },
+    { rank: 4, title: 'Gift Champion', coins: 130000, rewardText: '130K Coins + Noel Glow Frame (15d) + Santa Tag', badge: '🎁' },
+    { rank: 5, title: 'Snowman Hero', coins: 95000, rewardText: '95K Coins + Noel Glow Frame (10d) + Santa Tag', badge: '⛄' },
+    { rank: 6, title: 'Mistletoe Ace', coins: 70000, rewardText: '70K Coins + Festive Ribbon Frame (7d)', badge: '🎀' },
+    { rank: 7, title: 'Starlight Elf', coins: 50000, rewardText: '50K Coins + Festive Ribbon Frame (7d)', badge: '🌟' },
+    { rank: 8, title: 'Cookie Keeper', coins: 35000, rewardText: '35K Coins + Christmas Bell Badge (7d)', badge: '🍪' },
+    { rank: 9, title: 'Sparkle Cheer', coins: 22000, rewardText: '22K Coins + Christmas Bell Badge (7d)', badge: '✨' },
+    { rank: 10, title: 'Festive Spirit', coins: 12000, rewardText: '12K Coins + Christmas Bell Badge (5d)', badge: '🧦' },
+];
+
+export const ensureSeasonalEventsExist = async (fallbackCreatorId?: any): Promise<void> => {
+    try {
+        const existing = await ActivityEvent.find({ eventType: { $in: ['winter', 'christmas'] } })
+            .select('eventType')
+            .lean();
+        const existingTypes = new Set(existing.map((e: any) => e.eventType));
+        if (existingTypes.has('winter') && existingTypes.has('christmas')) return;
+
+        let creatorId = fallbackCreatorId;
+        if (!creatorId) {
+            const adminUser = await User.findOne({ role: { $in: ['owner', 'superAdmin', 'admin'] } }).select('_id').lean()
+                || await User.findOne().select('_id').lean();
+            creatorId = adminUser?._id;
+        }
+        if (!creatorId) return;
+
+        const now = new Date();
+        const end = new Date(now.getTime() + 45 * 24 * 3600 * 1000);
+
+        if (!existingTypes.has('winter')) {
+            await ActivityEvent.create({
+                title: '❄️ Winter Wonderland Event',
+                description: 'Climb the Winter Leaderboard by sending gifts in voice rooms! Top 1 to Top 10 winners earn exclusive Frost Frames, Vehicles & up to 500K Coins.',
+                eventType: 'winter',
+                audience: 'all',
+                rewardCoins: 500000,
+                imageUrl: '',
+                roomImageUrl: '',
+                actionUrl: 'WinterEvent',
+                priority: 100,
+                isActive: true,
+                isHidden: false,
+                topRewards: DEFAULT_WINTER_TOP_REWARDS,
+                startAt: now,
+                endAt: end,
+                status: 'published',
+                publishedAt: now,
+                createdBy: creatorId,
+            });
+        }
+        if (!existingTypes.has('christmas')) {
+            await ActivityEvent.create({
+                title: '🎄 Christmas Carnival Event',
+                description: 'Celebrate Christmas on YARO! Send festive gifts, light up rooms, and win Top 1 to Top 10 Santa Rewards including 600K Coins & Reindeer Sleigh Entry.',
+                eventType: 'christmas',
+                audience: 'all',
+                rewardCoins: 600000,
+                imageUrl: '',
+                roomImageUrl: '',
+                actionUrl: 'ChristmasEvent',
+                priority: 99,
+                isActive: true,
+                isHidden: false,
+                topRewards: DEFAULT_CHRISTMAS_TOP_REWARDS,
+                startAt: now,
+                endAt: end,
+                status: 'published',
+                publishedAt: now,
+                createdBy: creatorId,
+            });
+        }
+    } catch (err: any) {
+        console.warn('[SeasonalEvents] ensureSeasonalEventsExist notice:', err?.message);
+    }
+};
+
 export const getActivityEvents = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
         if (!canManageActivityEvents(req)) return sendResponse(res, 403, false, 'Admin access required');
+        await ensureSeasonalEventsExist((req as any).user?.id);
         const events = await ActivityEvent.find()
             .populate('createdBy', 'name userId role')
             .sort({ priority: -1, createdAt: -1 })
@@ -355,8 +448,8 @@ export const createActivityEvent = async (req: Request, res: Response, next: Nex
         if (!canManageActivityEvents(req)) return sendResponse(res, 403, false, 'Admin access required');
         const {
             title, description = '', audience = 'all', rewardCoins = 0,
-            imageUrl = '', actionUrl = '', startAt, endAt, publishNow = false,
-            priority = 0, isActive = true,
+            imageUrl = '', roomImageUrl = '', actionUrl = '', startAt, endAt, publishNow = false,
+            priority = 0, isActive = true, isHidden = false, eventType = 'standard', topRewards,
         } = req.body;
         if (!title?.trim()) {
             return sendResponse(res, 400, false, 'Event title is required');
@@ -370,15 +463,28 @@ export const createActivityEvent = async (req: Request, res: Response, next: Nex
             return sendResponse(res, 400, false, 'End date must be after start date');
         }
 
+        const resolvedEventType = ['standard', 'winter', 'christmas'].includes(eventType) ? eventType : 'standard';
+        const resolvedTopRewards = Array.isArray(topRewards) && topRewards.length > 0
+            ? topRewards
+            : resolvedEventType === 'winter'
+                ? DEFAULT_WINTER_TOP_REWARDS
+                : resolvedEventType === 'christmas'
+                    ? DEFAULT_CHRISTMAS_TOP_REWARDS
+                    : [];
+
         const event = await ActivityEvent.create({
             title: title.trim(),
             description: resolvedDescription,
+            eventType: resolvedEventType,
             audience,
             rewardCoins: Math.max(0, Number(rewardCoins) || 0),
             imageUrl: String(imageUrl || '').trim(),
-            actionUrl: String(actionUrl || '').trim(),
+            roomImageUrl: String(roomImageUrl || '').trim(),
+            actionUrl: String(actionUrl || '').trim() || (resolvedEventType === 'winter' ? 'WinterEvent' : resolvedEventType === 'christmas' ? 'ChristmasEvent' : ''),
             priority: Number(priority) || 0,
             isActive: isActive !== false,
+            isHidden: Boolean(isHidden),
+            topRewards: resolvedTopRewards,
             startAt: resolvedStartAt,
             endAt: endAt ? new Date(endAt) : undefined,
             createdBy: (req as any).user.id,
@@ -400,19 +506,25 @@ export const updateActivityEvent = async (req: Request, res: Response, next: Nex
 
         const {
             title, description, audience, rewardCoins,
-            imageUrl, actionUrl, startAt, endAt, priority, isActive, status,
+            imageUrl, roomImageUrl, actionUrl, startAt, endAt, priority, isActive, isHidden, status, eventType, topRewards,
         } = req.body;
 
         if (title !== undefined) event.title = String(title).trim() || event.title;
         if (description !== undefined) event.description = String(description).trim();
+        if (eventType !== undefined && ['standard', 'winter', 'christmas'].includes(eventType)) {
+            event.eventType = eventType;
+        }
         if (audience !== undefined && ['all', 'users', 'hosts', 'verified'].includes(audience)) {
             event.audience = audience;
         }
         if (rewardCoins !== undefined) event.rewardCoins = Math.max(0, Number(rewardCoins) || 0);
         if (imageUrl !== undefined) event.imageUrl = String(imageUrl || '').trim();
+        if (roomImageUrl !== undefined) event.roomImageUrl = String(roomImageUrl || '').trim();
         if (actionUrl !== undefined) event.actionUrl = String(actionUrl || '').trim();
         if (priority !== undefined) event.priority = Number(priority) || 0;
         if (isActive !== undefined) event.isActive = Boolean(isActive);
+        if (isHidden !== undefined) event.isHidden = Boolean(isHidden);
+        if (Array.isArray(topRewards)) event.topRewards = topRewards;
         if (startAt) event.startAt = new Date(startAt);
         if (endAt !== undefined) event.endAt = endAt ? new Date(endAt) : undefined;
         if (status && ['draft', 'published', 'closed'].includes(status)) {

@@ -4,6 +4,12 @@ import sendResponse from '../utils/reponse';
 import { Logger } from '../utils/logger';
 import { Banner } from '../models/banner.model';
 import { ActivityEvent } from '../models/activityEvent.model';
+import {
+    ensureSeasonalEventsExist,
+    DEFAULT_WINTER_TOP_REWARDS,
+    DEFAULT_CHRISTMAS_TOP_REWARDS,
+} from '../controllers/managementController';
+import { CoinsTransaction } from '../models/spentCoinModel';
 import { createUserFromPublicForm } from '../controllers/formsController';
 import { User } from '../models/user.model';
 import { IdentityEntitlement } from '../models/identityEntitlement.model';
@@ -106,6 +112,7 @@ router.get('/banners', async (req: Request, res: Response) => {
 router.get('/events', async (req: Request, res: Response) => {
     try {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        await ensureSeasonalEventsExist();
         const now = new Date();
         const startOfToday = new Date(now);
         startOfToday.setHours(0, 0, 0, 0);
@@ -113,13 +120,14 @@ router.get('/events', async (req: Request, res: Response) => {
         const rawEvents = await ActivityEvent.find({
             status: 'published',
             isActive: { $ne: false },
+            isHidden: { $ne: true },
             $or: [
                 { endAt: { $exists: false } },
                 { endAt: null },
                 { endAt: { $gte: startOfToday } },
             ],
         })
-            .select('_id title description audience rewardCoins imageUrl actionUrl priority isActive startAt endAt status publishedAt createdAt')
+            .select('_id title description eventType audience rewardCoins imageUrl roomImageUrl actionUrl priority isActive isHidden topRewards startAt endAt status publishedAt createdAt')
             .sort({ priority: -1, createdAt: -1 })
             .limit(20)
             .lean();
@@ -127,12 +135,106 @@ router.get('/events', async (req: Request, res: Response) => {
         const events = rawEvents.map((ev: any) => ({
             ...ev,
             image: ev.imageUrl || '',
+            roomImage: ev.roomImageUrl || ev.imageUrl || '',
         }));
 
         return sendResponse(res, 200, true, 'Active events fetched successfully', events);
     } catch (error) {
         await Logger('getPublicEvents', error);
         return sendResponse(res, 500, false, 'Error fetching events');
+    }
+});
+
+router.get('/events/seasonal/:type', async (req: Request, res: Response) => {
+    try {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const rawType = String(req.params.type || '').toLowerCase();
+        const eventType = rawType === 'christmas' ? 'christmas' : 'winter';
+        await ensureSeasonalEventsExist();
+
+        const event: any = await ActivityEvent.findOne({ eventType })
+            .sort({ priority: -1, createdAt: -1 })
+            .lean();
+
+        if (!event || event.isHidden || event.isActive === false || event.status === 'closed') {
+            return sendResponse(res, 200, true, 'Event is currently hidden', {
+                hidden: true,
+                event: null,
+                leaderboard: [],
+                topRewards: [],
+            });
+        }
+
+        const defaultRewards = eventType === 'christmas' ? DEFAULT_CHRISTMAS_TOP_REWARDS : DEFAULT_WINTER_TOP_REWARDS;
+        const topRewards = Array.isArray(event.topRewards) && event.topRewards.length > 0
+            ? event.topRewards
+            : defaultRewards;
+
+        // Build real Top 1-10 leaderboard from CoinsTransaction during the event window, falling back to top active wealth users
+        let leaderboard: any[] = [];
+        try {
+            const matchStage: any = { coinsSpent: { $gt: 0 } };
+            if (event.startAt) matchStage.createdAt = { $gte: new Date(event.startAt) };
+            const agg = await CoinsTransaction.aggregate([
+                { $match: matchStage },
+                { $group: { _id: '$userId', score: { $sum: '$coinsSpent' } } },
+                { $sort: { score: -1 } },
+                { $limit: 10 },
+            ]);
+            if (agg.length > 0) {
+                const userIds = agg.map((a: any) => a._id).filter(Boolean);
+                const users = await User.find({ _id: { $in: userIds } })
+                    .select('_id userId name image avatar wealthLevel level')
+                    .lean();
+                const userMap = new Map(users.map((u: any) => [String(u._id), u]));
+                leaderboard = agg
+                    .map((row: any, idx: number) => {
+                        const u: any = userMap.get(String(row._id));
+                        if (!u) return null;
+                        return {
+                            rank: idx + 1,
+                            _id: String(u._id),
+                            userId: String(u.userId || u._id),
+                            name: u.name || 'Player',
+                            avatar: u.image || u.avatar || '',
+                            wealthLevel: u.wealthLevel || u.level || 1,
+                            score: Number(row.score || 0),
+                        };
+                    })
+                    .filter(Boolean);
+            }
+        } catch (_) {}
+
+        if (leaderboard.length === 0) {
+            const topUsers = await User.find({ isBlocked: { $ne: true } })
+                .select('_id userId name image avatar wealthLevel wealthExp level')
+                .sort({ wealthExp: -1, wealthLevel: -1 })
+                .limit(10)
+                .lean();
+            leaderboard = topUsers.map((u: any, idx: number) => ({
+                rank: idx + 1,
+                _id: String(u._id),
+                userId: String(u.userId || u._id),
+                name: u.name || 'Player',
+                avatar: u.image || u.avatar || '',
+                wealthLevel: u.wealthLevel || u.level || 1,
+                score: Number(u.wealthExp || 0),
+            }));
+        }
+
+        return sendResponse(res, 200, true, 'Seasonal event loaded', {
+            hidden: false,
+            event: {
+                ...event,
+                image: event.imageUrl || '',
+                roomImage: event.roomImageUrl || event.imageUrl || '',
+            },
+            leaderboard,
+            topRewards,
+        });
+    } catch (error) {
+        await Logger('getSeasonalEvent', error);
+        return sendResponse(res, 500, false, 'Error loading seasonal event');
     }
 });
 
