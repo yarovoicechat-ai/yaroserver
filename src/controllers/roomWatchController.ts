@@ -124,7 +124,25 @@ export const renderYouTubeEmbedPlayer = (req: AuthRequest, res: Response) => {
     var first = document.getElementsByTagName('script')[0];
     first.parentNode.insertBefore(tag, first);
 
+    window.__yaroStopAllMedia = function() {
+      try {
+        if (player) {
+          if (player.mute) player.mute();
+          if (player.pauseVideo) player.pauseVideo();
+          if (player.stopVideo) player.stopVideo();
+          if (player.destroy) player.destroy();
+          player = null;
+        }
+        var els = document.querySelectorAll('video, audio');
+        for (var i = 0; i < els.length; i++) {
+          try { els[i].muted = true; els[i].pause(); } catch (e) {}
+        }
+      } catch (e) {}
+    };
+
     function onYouTubeIframeAPIReady() {
+      if (window.__yaroPlayerCreated) return;
+      window.__yaroPlayerCreated = true;
       if (!videoId) {
         postToApp({ event: 'onError', code: 2 });
         return;
