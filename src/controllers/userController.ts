@@ -1831,8 +1831,9 @@ export const buildFullUserProfileData = async (userDocOrLean: any, requesterId?:
     try {
       const familyDoc = await Family.findOne({
         $or: [{ leader: userMongoId }, { coLeaders: userMongoId }, { members: userMongoId }],
-        isActive: true,
-      }).select('_id name avatar badgeText level memberCount diamondsEarned ranking').lean();
+        isActive: { $ne: false },
+        approvalStatus: { $in: ['approved', null] },
+      }).select('_id name avatar badgeText badgeColor level memberCount diamondsEarned ranking').lean();
 
       if (familyDoc) {
         familyData = {
@@ -1840,7 +1841,8 @@ export const buildFullUserProfileData = async (userDocOrLean: any, requesterId?:
           id: familyDoc._id,
           name: familyDoc.name,
           avatar: familyDoc.avatar,
-          badgeText: familyDoc.badgeText,
+          badgeText: familyDoc.badgeText || familyDoc.name,
+          badgeColor: familyDoc.badgeColor || '#8B5CF6',
           level: familyDoc.level || 1,
           memberCount: familyDoc.memberCount || 1,
           ranking: familyDoc.ranking || 1,
@@ -2183,6 +2185,8 @@ export const buildFullUserProfileData = async (userDocOrLean: any, requesterId?:
     charmLevel: resolvedCharmLevel,
     roleBadgeText: resolvedRoleBadge,
     family: familyData,
+    familyTag: familyData ? (familyData.badgeText || familyData.name || null) : null,
+    clubName: familyData ? (familyData.badgeText || familyData.name || null) : null,
     cpPartner: cpData,
     showFamily: Boolean(isFamilyGloballyEnabled && (familyData || (requesterId && String(requesterId) === String(userMongoId)))),
     showCp: Boolean(isCpGloballyEnabled && (cpData || (requesterId && String(requesterId) === String(userMongoId)))),

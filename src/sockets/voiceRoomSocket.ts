@@ -15,12 +15,40 @@ import { GiftService } from "../gift/gift.service";
 import { EntryEffectService } from "../services/entryEffect.service";
 import { Room } from "../models/room.model";
 import { User } from "../models/user.model";
+import { Family } from "../models/family.model";
 import { StoreItem } from "../models/storeItem.model";
 import { RoomTaskService } from "../services/roomTask.service";
 import { withDistributedLock } from "../utils/distributedLock";
 import { allocateRoomSeat, resizeRoomSeats, validateRoomSeatCount } from "../utils/roomSeatRules";
 import { isRoomOwner } from "../utils/roomVoiceAuthorization";
 import { getNextRoomId } from "../utils/roomIdGenerator";
+
+const resolveUserFamilySummary = async (userMongoId: any) => {
+  try {
+    if (!userMongoId || !mongoose.Types.ObjectId.isValid(String(userMongoId))) return null;
+    const oid = new mongoose.Types.ObjectId(String(userMongoId));
+    const fam: any = await Family.findOne({
+      $or: [{ leader: oid }, { coLeaders: oid }, { members: oid }],
+      isActive: { $ne: false },
+      approvalStatus: { $in: ["approved", null] },
+    })
+      .select("_id name badgeText badgeColor level avatar")
+      .lean();
+    if (!fam) return null;
+    const tag = String(fam.badgeText || fam.name || "").trim();
+    return {
+      _id: String(fam._id),
+      id: String(fam._id),
+      name: String(fam.name || ""),
+      badgeText: tag,
+      badgeColor: fam.badgeColor || "#8B5CF6",
+      level: Number(fam.level || 1),
+      avatar: fam.avatar || "",
+    };
+  } catch {
+    return null;
+  }
+};
 
 export interface VoiceRoomSeat {
   seatIndex: number;
@@ -455,9 +483,10 @@ const getCanonicalRoomUser = async (socketUser: any, fallback: any = {}) => {
         .lean()
     : null;
   const source: any = dbUser || socketUser || {};
-  const [identity, vipExperience] = await Promise.all([
+  const [identity, vipExperience, familySummary] = await Promise.all([
     IdentityResolverService.resolveEffectiveIdentity(source),
     VipService.resolveVipExperience(source),
+    resolveUserFamilySummary(source?._id || source?.id),
   ]);
   const id = String(source?._id || source?.id || "");
   const avatar =
@@ -511,6 +540,9 @@ const getCanonicalRoomUser = async (socketUser: any, fallback: any = {}) => {
     role: source?.role || fallback?.role || null,
     isGlobalRoomManager: Boolean(source?.isGlobalRoomManager || source?.officialPowers?.isGlobalRoomManager),
     officialPowers: source?.officialPowers || null,
+    family: familySummary,
+    familyTag: familySummary?.badgeText || null,
+    clubName: familySummary?.badgeText || familySummary?.name || null,
   };
 };
 
@@ -1454,9 +1486,10 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
               const freshById = new Map<string, any>();
               await Promise.all(
                 dbSeatUsers.map(async (du) => {
-                  const [idRes, vipExp] = await Promise.all([
+                  const [idRes, vipExp, famSummary] = await Promise.all([
                     IdentityResolverService.resolveEffectiveIdentity(du),
                     VipService.resolveVipExperience(du),
+                    resolveUserFamilySummary(du._id),
                   ]);
                   const fresh = {
                     name: du.name || undefined,
@@ -1473,6 +1506,9 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
                     equippedSvipId: du.equippedSvipId || null,
                     isSvip: Boolean(du.isSvip || du.equippedSvipId || vipExp?.isSvip),
                     svipLevel: du.svipLevel || (du.isSvip ? 1 : null),
+                    family: famSummary,
+                    familyTag: famSummary?.badgeText || null,
+                    clubName: famSummary?.badgeText || famSummary?.name || null,
                   };
                   if (du.userId) freshById.set(String(du.userId), fresh);
                   if (du._id) freshById.set(String(du._id), fresh);
@@ -1487,7 +1523,12 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
                   if (!sUser || String(sUser.userId || '') === String(userData.userId)) return seat;
                   const patch = freshById.get(String(sUser.userId || '')) || freshById.get(String(sUser._id || sUser.id || ''));
                   if (!patch) return seat;
-                  if (sUser.equippedFrame === patch.equippedFrame && sUser.avatar === patch.avatar && sUser.name === patch.name) {
+                  if (
+                    sUser.equippedFrame === patch.equippedFrame &&
+                    sUser.avatar === patch.avatar &&
+                    sUser.name === patch.name &&
+                    sUser.familyTag === patch.familyTag
+                  ) {
                     return seat;
                   }
                   anyChanged = true;
@@ -2438,6 +2479,10 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       const socketRoomChannel = `voice_room_channel:${roomId}`;
       const identity = await IdentityResolverService.resolveEffectiveIdentity(user?.id || user?.userId);
       const dbSender = senderId ? await User.findOne({ userId: senderId }).lean() : null;
+      const senderFamily =
+        (await resolveUserFamilySummary(dbSender?._id || user?.id)) ||
+        (socket as any).voiceUser?.family ||
+        null;
       const hostId = String(state.hostUser?.userId || state.hostUser?._id || state.hostUser?.id || "");
       const isOwner = Boolean(hostId && hostId === senderId);
       const isStaffUser = Boolean(
@@ -2484,6 +2529,9 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         equippedBadges: Array.isArray(dbSender?.equippedBadges) ? dbSender.equippedBadges : [],
         chatBubble: (dbSender as any)?.equippedChatBubbleAsset || (dbSender as any)?.equippedChatBubble || null,
         chatBubbleId: (dbSender as any)?.equippedChatBubble || null,
+        family: senderFamily,
+        familyTag: senderFamily?.badgeText || data.message?.familyTag || null,
+        clubName: senderFamily?.badgeText || senderFamily?.name || data.message?.clubName || null,
         timestamp: Date.now(),
       };
 

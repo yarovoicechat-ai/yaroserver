@@ -8,7 +8,9 @@ import { GameTransaction } from './game.models/gameTransaction.model';
 import { GameValidator } from './game.validator';
 import { BettingTrackerService } from './greedyKingFinancial/bettingTracker.service';
 import { PayoutCalculatorService } from './greedyKingFinancial/payoutCalculator.service';
-import { GREEDY_KING_GAME_ID } from './greedyKingFinancial/greedyKingConstants';
+import { GREEDY_KING_GAME_ID, getSpotRule } from './greedyKingFinancial/greedyKingConstants';
+import { User } from '../../models/user.model';
+import { getIO } from '../../sockets';
 
 export class GameController {
   /**
@@ -267,6 +269,41 @@ export class GameController {
         }).catch((trackErr) => {
           console.warn('[GreedyKingFinancial] recordWinPayout warning:', trackErr?.message);
         });
+      }
+
+      if (
+        (gameId === GREEDY_KING_GAME_ID || String(gameId || '').toLowerCase().includes('greedy')) &&
+        result.success &&
+        !result.alreadyProcessed &&
+        amountToCredit > 0
+      ) {
+        void (async () => {
+          try {
+            const io = getIO();
+            if (!io) return;
+            const winner: any = await User.findById(userId)
+              .select('userId name image avatar')
+              .lean();
+            const spotRule = getSpotRule(String(betTarget || ''));
+            const resolvedMultiplier = mult > 1 ? mult : (spotRule?.multiplier || mult || 5);
+            io.emit('greedy_king:win_banner', {
+              id: payoutIdempotencyKey,
+              gameId,
+              gameName: 'Greedy King',
+              userId: String(winner?.userId || ''),
+              userMongoId: String(userId),
+              userName: String(winner?.name || 'Player'),
+              avatar: String(winner?.image || winner?.avatar || ''),
+              winAmount: amountToCredit,
+              multiplier: resolvedMultiplier,
+              spotId: spotRule?.spotId || String(betTarget || ''),
+              spotName: spotRule?.displayName || String(betTarget || 'Greedy'),
+              timestamp: Date.now(),
+            });
+          } catch (broadcastErr: any) {
+            console.warn('[GreedyKing] Win banner broadcast notice:', broadcastErr?.message);
+          }
+        })();
       }
 
       return sendResponse(res, 200, true, 'Payout credited successfully', {
