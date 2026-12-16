@@ -234,9 +234,23 @@ export class GameController {
       const amountToCredit = Number(winAmount);
       const mult = Number(multiplier);
 
-      // Validate allowed multipliers (2x - 50x)
-      if (mult < 1 || mult > 100) {
+      // Validate allowed multipliers (1x - 100x)
+      if (!Number.isFinite(mult) || mult < 1 || mult > 100) {
         return sendResponse(res, 400, false, 'Invalid multiplier');
+      }
+
+      // Security Audit: verify session exists and authenticated user placed a bet or joined this session
+      const session = await GameSessionService.getSession(sessionId);
+      if (!session) {
+        return sendResponse(res, 404, false, 'Game session not found');
+      }
+      const isSessionMember = Array.isArray((session as any).players) &&
+        (session as any).players.some((p: any) => String(p?.userId || '') === String(userId));
+      if (!isSessionMember) {
+        const priorBet = await GameTransaction.findOne({ sessionId, userId, type: 'BET' }).select('_id').lean();
+        if (!priorBet) {
+          return sendResponse(res, 403, false, 'Forbidden: User is not a verified participant in this game session');
+        }
       }
 
       const payoutIdempotencyKey =
