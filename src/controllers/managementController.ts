@@ -363,70 +363,94 @@ export const DEFAULT_CHRISTMAS_TOP_REWARDS = [
     { rank: 10, title: 'Festive Spirit', coins: 12000, rewardText: '12K Coins + Christmas Bell Badge (5d)', badge: '🧦' },
 ];
 
+let seasonalSeedPromise: Promise<void> | null = null;
+
 export const ensureSeasonalEventsExist = async (fallbackCreatorId?: any): Promise<void> => {
-    try {
-        const existing = await ActivityEvent.find({ eventType: { $in: ['winter', 'christmas'] } })
-            .select('eventType')
-            .lean();
-        const existingTypes = new Set(existing.map((e: any) => e.eventType));
-        if (existingTypes.has('winter') && existingTypes.has('christmas')) return;
+    if (seasonalSeedPromise) return seasonalSeedPromise;
+    seasonalSeedPromise = (async () => {
+        try {
+            const existing = await ActivityEvent.find({ eventType: { $in: ['winter', 'christmas'] } })
+                .sort({ createdAt: 1 })
+                .select('_id eventType imageUrl roomImageUrl')
+                .lean();
 
-        let creatorId = fallbackCreatorId;
-        if (!creatorId) {
-            const adminUser = await User.findOne({ role: { $in: ['owner', 'superAdmin', 'admin'] } }).select('_id').lean()
-                || await User.findOne().select('_id').lean();
-            creatorId = adminUser?._id;
-        }
-        if (!creatorId) return;
+            // Clean up any duplicate auto-seeded copies (keep the oldest or one with custom images)
+            for (const kind of ['winter', 'christmas'] as const) {
+                const sameKind = existing.filter((e: any) => e.eventType === kind);
+                if (sameKind.length > 1) {
+                    const keeper = sameKind.find((e: any) => e.imageUrl || e.roomImageUrl) || sameKind[0];
+                    const dupIds = sameKind
+                        .filter((e: any) => String(e._id) !== String(keeper._id))
+                        .map((e: any) => e._id);
+                    if (dupIds.length > 0) {
+                        await ActivityEvent.deleteMany({ _id: { $in: dupIds } });
+                    }
+                }
+            }
 
-        const now = new Date();
-        const end = new Date(now.getTime() + 45 * 24 * 3600 * 1000);
+            const existingTypes = new Set(existing.map((e: any) => e.eventType));
+            if (existingTypes.has('winter') && existingTypes.has('christmas')) return;
 
-        if (!existingTypes.has('winter')) {
-            await ActivityEvent.create({
-                title: '❄️ Winter Wonderland Event',
-                description: 'Climb the Winter Leaderboard by sending gifts in voice rooms! Top 1 to Top 10 winners earn exclusive Frost Frames, Vehicles & up to 500K Coins.',
-                eventType: 'winter',
-                audience: 'all',
-                rewardCoins: 500000,
-                imageUrl: '',
-                roomImageUrl: '',
-                actionUrl: 'WinterEvent',
-                priority: 100,
-                isActive: true,
-                isHidden: false,
-                topRewards: DEFAULT_WINTER_TOP_REWARDS,
-                startAt: now,
-                endAt: end,
-                status: 'published',
-                publishedAt: now,
-                createdBy: creatorId,
-            });
+            let creatorId = fallbackCreatorId;
+            if (!creatorId) {
+                const adminUser = await User.findOne({ role: { $in: ['owner', 'superAdmin', 'admin'] } }).select('_id').lean()
+                    || await User.findOne().select('_id').lean();
+                creatorId = adminUser?._id;
+            }
+            if (!creatorId) return;
+
+            const now = new Date();
+            const end = new Date(now.getTime() + 45 * 24 * 3600 * 1000);
+
+            if (!existingTypes.has('winter')) {
+                await ActivityEvent.create({
+                    title: '❄️ Winter Wonderland Event',
+                    description: 'Climb the Winter Leaderboard by sending gifts in voice rooms! Top 1 to Top 10 winners earn exclusive Frost Frames, Vehicles & up to 500K Coins.',
+                    eventType: 'winter',
+                    audience: 'all',
+                    rewardCoins: 500000,
+                    imageUrl: '',
+                    roomImageUrl: '',
+                    actionUrl: 'WinterEvent',
+                    priority: 100,
+                    isActive: true,
+                    isHidden: false,
+                    topRewards: DEFAULT_WINTER_TOP_REWARDS,
+                    startAt: now,
+                    endAt: end,
+                    status: 'published',
+                    publishedAt: now,
+                    createdBy: creatorId,
+                });
+            }
+            if (!existingTypes.has('christmas')) {
+                await ActivityEvent.create({
+                    title: '🎄 Christmas Carnival Event',
+                    description: 'Celebrate Christmas on YARO! Send festive gifts, light up rooms, and win Top 1 to Top 10 Santa Rewards including 600K Coins & Reindeer Sleigh Entry.',
+                    eventType: 'christmas',
+                    audience: 'all',
+                    rewardCoins: 600000,
+                    imageUrl: '',
+                    roomImageUrl: '',
+                    actionUrl: 'ChristmasEvent',
+                    priority: 99,
+                    isActive: true,
+                    isHidden: false,
+                    topRewards: DEFAULT_CHRISTMAS_TOP_REWARDS,
+                    startAt: now,
+                    endAt: end,
+                    status: 'published',
+                    publishedAt: now,
+                    createdBy: creatorId,
+                });
+            }
+        } catch (err: any) {
+            console.warn('[SeasonalEvents] ensureSeasonalEventsExist notice:', err?.message);
+        } finally {
+            seasonalSeedPromise = null;
         }
-        if (!existingTypes.has('christmas')) {
-            await ActivityEvent.create({
-                title: '🎄 Christmas Carnival Event',
-                description: 'Celebrate Christmas on YARO! Send festive gifts, light up rooms, and win Top 1 to Top 10 Santa Rewards including 600K Coins & Reindeer Sleigh Entry.',
-                eventType: 'christmas',
-                audience: 'all',
-                rewardCoins: 600000,
-                imageUrl: '',
-                roomImageUrl: '',
-                actionUrl: 'ChristmasEvent',
-                priority: 99,
-                isActive: true,
-                isHidden: false,
-                topRewards: DEFAULT_CHRISTMAS_TOP_REWARDS,
-                startAt: now,
-                endAt: end,
-                status: 'published',
-                publishedAt: now,
-                createdBy: creatorId,
-            });
-        }
-    } catch (err: any) {
-        console.warn('[SeasonalEvents] ensureSeasonalEventsExist notice:', err?.message);
-    }
+    })();
+    return seasonalSeedPromise;
 };
 
 export const getActivityEvents = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
