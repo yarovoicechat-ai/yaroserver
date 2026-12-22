@@ -48,17 +48,6 @@ export const evaluateRoomInactivity = (input: RoomInactivityInput): RoomInactivi
     return { shouldKick: false, reason: null, message: null };
   }
 
-  if (input.isMuted) {
-    if (typeof input.mutedSince === 'number' && input.mutedSince > 0 && now - input.mutedSince >= limit) {
-      return {
-        shouldKick: true,
-        reason: 'muted',
-        message: 'Aapka mic seat par 10 minute se zyada mute tha, isliye aapko room se bahar kar diya gaya.',
-      };
-    }
-  }
-
-  // Keep users who are actively seated with their microphone ON in the room.
-  // Do not auto-kick unmuted speakers if hardware mic levels dip or stay quiet.
+  // Seated users (muted or unmuted) are never auto-kicked for being muted.
   return { shouldKick: false, reason: null, message: null };
 };

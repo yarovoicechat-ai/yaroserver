@@ -25,18 +25,18 @@ describe('Room Inactivity Timeout Rules (10 minutes)', () => {
     assert.strictEqual(res.reason, 'no_seat');
   });
 
-  it('flags seated muted user after 10 minutes', () => {
+  it('never kicks seated muted user even after 10+ minutes', () => {
     const start = 20_000_000;
     const res = evaluateRoomInactivity({
-      now: start + ROOM_INACTIVITY_TIMEOUT_MS,
+      now: start + ROOM_INACTIVITY_TIMEOUT_MS * 2,
       isSeated: true,
       isMuted: true,
       seatedSince: start,
       mutedSince: start,
       lastSpokeAt: start,
     });
-    assert.strictEqual(res.shouldKick, true);
-    assert.strictEqual(res.reason, 'muted');
+    assert.strictEqual(res.shouldKick, false);
+    assert.strictEqual(res.reason, null);
   });
 
   it('keeps seated unmuted user in the room even when silent', () => {
