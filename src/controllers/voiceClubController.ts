@@ -3,6 +3,8 @@ import { resizeRoomSeats, validateRoomSeatCount } from '../utils/roomSeatRules';
 import { getNextRoomId } from '../utils/roomIdGenerator';
 import { Request, Response } from 'express';
 import { Types } from 'mongoose';
+import jwt from 'jsonwebtoken';
+import { config } from '../configs/envConfig';
 import agoraToken from 'agora-token';
 const { RtcTokenBuilder, RtcRole } = agoraToken;
 import { getAgoraCredentials } from './settingsController';
@@ -201,8 +203,47 @@ export const sweepExpiredRoomLocks = async (): Promise<number> => {
   }
 };
 
+const resolveRequesterObjectId = (req: Request): string => {
+  const authUser = (req as any).user;
+  const directId = String(authUser?.id || authUser?._id || '').trim();
+  if (directId && Types.ObjectId.isValid(directId)) return directId;
+
+  const rawAuth = String(req.header('Authorization') || '');
+  const token = rawAuth.startsWith('Bearer ') ? rawAuth.slice(7).trim() : String((req.query as any)?.token || '').trim();
+  if (!token) return '';
+  try {
+    const decoded: any = jwt.verify(token, config.JWT_ACCESS_SECRET);
+    const decodedId = String(decoded?.id || decoded?._id || '').trim();
+    return Types.ObjectId.isValid(decodedId) ? decodedId : '';
+  } catch {
+    return '';
+  }
+};
+
+const getMutualBlockedOwnerIds = async (requesterId: string): Promise<Set<string>> => {
+  const excluded = new Set<string>();
+  if (!requesterId || !Types.ObjectId.isValid(requesterId)) return excluded;
+  try {
+    const [requesterDoc, blockedByDocs] = await Promise.all([
+      User.findById(requesterId).select('blockedUsers').lean(),
+      User.find({ blockedUsers: requesterId }).select('_id').lean(),
+    ]);
+    for (const id of (requesterDoc as any)?.blockedUsers || []) {
+      if (id) excluded.add(String(id));
+    }
+    for (const doc of blockedByDocs || []) {
+      if ((doc as any)?._id) excluded.add(String((doc as any)._id));
+    }
+  } catch (err) {
+    console.warn('[voiceClubController] getMutualBlockedOwnerIds warning:', err);
+  }
+  return excluded;
+};
+
 export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
   try {
+    const requesterId = resolveRequesterObjectId(req);
+    const mutualBlockedOwnerIds = await getMutualBlockedOwnerIds(requesterId);
     const { category, search, country, limit = 50 } = req.query;
     const filter: any = { isActive: { $ne: false } };
     if (category && category !== 'All' && category !== 'Popular') {
@@ -300,6 +341,10 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
     });
 
     sortedRooms.forEach((r: any) => {
+      const ownerObjId = String(r?.ownerId?._id || r?.ownerId || '').trim();
+      if (ownerObjId && mutualBlockedOwnerIds.has(ownerObjId)) {
+        return;
+      }
       const originalIdx = rooms.findIndex((orig: any) => String(orig._id) === String(r._id));
       let onlineCount = 0;
       const participantAvatars: string[] = [];
@@ -863,6 +908,17 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
     }
     if (!roomDocument) {
       return res.status(404).json({ success: false, message: 'Room not found.' });
+    }
+    const roomOwnerIdStr = String(roomDocument.ownerId || '').trim();
+    if (roomOwnerIdStr && roomOwnerIdStr !== userId) {
+      const mutualBlocked = await getMutualBlockedOwnerIds(userId);
+      if (mutualBlocked.has(roomOwnerIdStr)) {
+        return res.status(403).json({
+          success: false,
+          code: 'USER_BLOCKED',
+          message: 'You cannot access this room because of a block between you and the room owner.',
+        });
+      }
     }
     const resolvedChannelId = roomDocument?.channelName
       ? normalizeRoomId(String(roomDocument.channelName))
