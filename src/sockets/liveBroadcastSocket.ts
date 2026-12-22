@@ -501,8 +501,8 @@ export const registerLiveBroadcastHandlers = (io: Server, socket: AuthenticatedS
     }
   });
 
-  // 10. PK Battle: Host invites rival
-  socket.on("live:pk_invite", async ({ roomId, targetRoomId, durationSeconds, pkType }: { roomId: string; targetRoomId: string; durationSeconds?: number; pkType?: string }) => {
+  // 10. PK Battle: Host invites rival (or auto-matches when Random Battle is enabled)
+  socket.on("live:pk_invite", async ({ roomId, targetRoomId, durationSeconds, pkType, autoAccept }: { roomId: string; targetRoomId: string; durationSeconds?: number; pkType?: string; autoAccept?: boolean }) => {
     try {
       if (!roomId || !targetRoomId) return;
       const currentRoom: any = await LiveBroadcast.findById(roomId).populate("host", "name avatar image userId");
@@ -524,6 +524,109 @@ export const registerLiveBroadcastHandlers = (io: Server, socket: AuthenticatedS
       }
 
       const validDuration = [300, 900, 1800].includes(Number(durationSeconds)) ? Number(durationSeconds) : 300;
+
+      // Random PK auto-match: start PK immediately between both live rooms
+      if (autoAccept && currentRoom && targetRoom) {
+        const now = new Date();
+        const endTime = new Date(now.getTime() + validDuration * 1000);
+        const room1Id = String(currentRoom._id);
+        const room2Id = String(targetRoom._id);
+
+        await Promise.all([
+          LiveBroadcast.updateOne(
+            { _id: room1Id },
+            {
+              $set: {
+                "pk.isActive": true,
+                "pk.rivalRoomId": new Types.ObjectId(room2Id),
+                "pk.rivalHost": targetRoom.host?._id,
+                "pk.durationSeconds": validDuration,
+                "pk.startTime": now,
+                "pk.endTime": endTime,
+                "pk.leftScore": 0,
+                "pk.rightScore": 0,
+                "pk.leftContributors": [],
+                "pk.rightContributors": [],
+              },
+            }
+          ),
+          LiveBroadcast.updateOne(
+            { _id: room2Id },
+            {
+              $set: {
+                "pk.isActive": true,
+                "pk.rivalRoomId": new Types.ObjectId(room1Id),
+                "pk.rivalHost": currentRoom.host?._id,
+                "pk.durationSeconds": validDuration,
+                "pk.startTime": now,
+                "pk.endTime": endTime,
+                "pk.leftScore": 0,
+                "pk.rightScore": 0,
+                "pk.leftContributors": [],
+                "pk.rightContributors": [],
+              },
+            }
+          ),
+        ]);
+
+        let rivalRtcForRoom1: any = null;
+        let rivalRtcForRoom2: any = null;
+        try {
+          const [{ project: p2, certificate: c2 }, { project: p1, certificate: c1 }] = await Promise.all([
+            AgoraTokenService.resolveProject(targetRoom.projectId),
+            AgoraTokenService.resolveProject(currentRoom.projectId),
+          ]);
+          if (p2?.appId && c2) {
+            const ch2 = `live_${room2Id}`;
+            rivalRtcForRoom1 = {
+              appId: p2.appId,
+              channelName: ch2,
+              token: agoraToken.RtcTokenBuilder.buildTokenWithUid(p2.appId, c2, ch2, 0, agoraToken.RtcRole.SUBSCRIBER, 3600, 3600),
+              rivalHostUid: targetRoom.hostUid,
+            };
+          }
+          if (p1?.appId && c1) {
+            const ch1 = `live_${room1Id}`;
+            rivalRtcForRoom2 = {
+              appId: p1.appId,
+              channelName: ch1,
+              token: agoraToken.RtcTokenBuilder.buildTokenWithUid(p1.appId, c1, ch1, 0, agoraToken.RtcRole.SUBSCRIBER, 3600, 3600),
+              rivalHostUid: currentRoom.hostUid,
+            };
+          }
+        } catch (rtcErr: any) {
+          console.warn("[live:pk_invite autoAccept] Rival RTC token skipped:", rtcErr?.message);
+        }
+
+        io.to(getLiveBroadcastRoomChannel(room1Id)).emit("live:pk_started", {
+          isPK: true,
+          rivalRoomId: room2Id,
+          rivalHost: {
+            id: String(targetRoom.host?._id || targetRoom.host),
+            name: targetRoom.host?.name || "Rival",
+            avatar: targetRoom.host?.avatar || targetRoom.host?.image,
+          },
+          rivalRtc: rivalRtcForRoom1,
+          durationSeconds: validDuration,
+          leftScore: 0,
+          rightScore: 0,
+        });
+        io.to(getLiveBroadcastRoomChannel(room2Id)).emit("live:pk_started", {
+          isPK: true,
+          rivalRoomId: room1Id,
+          rivalHost: {
+            id: String(currentRoom.host?._id || currentRoom.host),
+            name: currentRoom.host?.name || "Rival",
+            avatar: currentRoom.host?.avatar || currentRoom.host?.image,
+          },
+          rivalRtc: rivalRtcForRoom2,
+          durationSeconds: validDuration,
+          leftScore: 0,
+          rightScore: 0,
+        });
+        return;
+      }
+
       const invitePayload = {
         fromRoomId: roomId,
         durationSeconds: validDuration,

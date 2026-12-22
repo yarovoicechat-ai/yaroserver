@@ -291,6 +291,40 @@ router.get(
   })
 );
 router.get(
+  "/pk-candidates",
+  wrap(async (req: AuthRequest, res: any) => {
+    await expire();
+    const myId = String(req.user!.id);
+    const me: any = await User.findById(myId).select("following").lean();
+    const followingSet = new Set(
+      (me?.following || []).map((id: any) => String(id))
+    );
+
+    const liveRooms = await LiveBroadcast.find({
+      ...active(),
+      host: { $ne: new Types.ObjectId(myId) },
+      "pk.isActive": { $ne: true },
+    })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .populate("host", "name image avatar gender userId level country equippedSvipId");
+
+    const cleaned = liveRooms.map(clean);
+    const followedLiveRooms = cleaned.filter((r: any) =>
+      followingSet.has(String(r.host?._id || r.host))
+    );
+    const randomLiveRooms = cleaned;
+
+    res.json({
+      success: true,
+      data: {
+        followedLiveRooms,
+        randomLiveRooms,
+      },
+    });
+  })
+);
+router.get(
   "/rooms",
   wrap(async (req: AuthRequest, res: any) => {
     await expire();
