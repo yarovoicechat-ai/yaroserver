@@ -353,13 +353,50 @@ export async function findRegisteredYaroUser(rawYaroId: string | number): Promis
   );
 }
 
+const isRealNonVipRoleFrame = (item: any): boolean => {
+  if (!item) return false;
+  const anim = String(item.animationUrl || item.metadata?.animationUrl || '').trim();
+  const img = String(item.imageUrl || item.image || item.frameImageUrl || item.frameOverlayUrl || '').trim();
+  const combined = `${anim} ${img}`.toLowerCase();
+  if (!anim && !img) return false;
+  if (combined.includes('vip_frame_') || combined.includes('vip/frame/')) return false;
+  return true;
+};
+
 async function resolveOrCreateRewardStoreItem(
   kind: 'frame' | 'tag',
   spec: RoleRewardCosmeticSpec
-): Promise<any> {
+): Promise<any | null> {
   const isFrame = kind === 'frame';
   const category = isFrame ? 'Frames' : 'Tag';
   const def = isFrame ? spec.frame : spec.tag;
+
+  // Frames are ONLY granted if a real, dedicated non-VIP frame for this role exists in StoreItem.
+  // Never auto-create or fall back to VIP frames; if no role frame exists, grant ONLY the role tag.
+  if (isFrame) {
+    if (mongoose.connection.readyState !== 1) {
+      return null;
+    }
+    try {
+      const escapedLabel = spec.roleLabel.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+      const roleNameRegex = new RegExp(`\\b${escapedLabel}\\b`, 'i');
+      const candidates = await StoreItem.find({
+        category: { $in: ['Frames', 'Frame'] },
+        isActive: true,
+        $or: [
+          { 'metadata.rewardRole': spec.roleKey },
+          { name: def.name },
+          { name: roleNameRegex },
+        ],
+      }).limit(10);
+
+      const matched = candidates.find(isRealNonVipRoleFrame) || null;
+      return matched;
+    } catch (err) {
+      try { Logger('resolveOrCreateRewardStoreItem:frame', err); } catch {}
+      return null;
+    }
+  }
 
   const fallbackAsset = {
     _id: new mongoose.Types.ObjectId(),
@@ -372,12 +409,17 @@ async function resolveOrCreateRewardStoreItem(
     bgColors: def.bgColors,
     icon: def.icon,
     imageUrl: '',
-    animationUrl: isFrame ? spec.frame.animationUrl : '',
+    animationUrl: '',
     isStaffOnly: true,
     audience: 'employee',
-    metadata: isFrame
-      ? { rewardRole: spec.roleKey, frameLevel: spec.frame.frameLevel, animated: true, autoGrantedOnApproval: true }
-      : { rewardRole: spec.roleKey, tagText: spec.tag.tagText, tag: spec.tag.badgeText, previewColor: spec.tag.previewColor, bgColors: spec.tag.bgColors, autoGrantedOnApproval: true },
+    metadata: {
+      rewardRole: spec.roleKey,
+      tagText: spec.tag.tagText,
+      tag: spec.tag.badgeText,
+      previewColor: spec.tag.previewColor,
+      bgColors: spec.tag.bgColors,
+      autoGrantedOnApproval: true,
+    },
   };
 
   if (mongoose.connection.readyState !== 1) {
@@ -386,7 +428,7 @@ async function resolveOrCreateRewardStoreItem(
 
   try {
     let item = await StoreItem.findOne({
-      category: { $in: isFrame ? ['Frames', 'Frame'] : ['Tag'] },
+      category: { $in: ['Tag'] },
       isActive: true,
       $or: [
         { 'metadata.rewardRole': spec.roleKey },
@@ -406,12 +448,12 @@ async function resolveOrCreateRewardStoreItem(
         bgColors: def.bgColors,
         icon: def.icon,
         imageUrl: '',
-        animationUrl: isFrame ? spec.frame.animationUrl : '',
+        animationUrl: '',
         audience: 'employee',
         isStaffOnly: true,
-        desc: `Official 7-day ${spec.roleLabel} ${isFrame ? 'Avatar Frame' : 'Role Tag'} awarded automatically on approval.`,
+        desc: `Official 7-day ${spec.roleLabel} Role Tag awarded automatically on approval.`,
         isActive: true,
-        sortOrder: isFrame ? 910 : 920,
+        sortOrder: 920,
         metadata: fallbackAsset.metadata,
       });
     }
@@ -459,10 +501,13 @@ export async function grantRoleApprovalRewards(
     ? new mongoose.Types.ObjectId(String(granterId))
     : undefined;
 
-  const grantItems = [
-    { asset: frameAsset, kind: 'frame' as const },
-    { asset: tagAsset, kind: 'tag' as const },
-  ];
+  const grantItems: Array<{ asset: any; kind: 'frame' | 'tag' }> = [];
+  if (frameAsset) {
+    grantItems.push({ asset: frameAsset, kind: 'frame' });
+  }
+  if (tagAsset) {
+    grantItems.push({ asset: tagAsset, kind: 'tag' });
+  }
 
   const grantedPayloads = [];
   for (const entry of grantItems) {
@@ -523,10 +568,16 @@ export async function grantRoleApprovalRewards(
   }
 
   if (targetUser._id && mongoose.connection.readyState === 1) {
+    const rewardTitle = frameAsset
+      ? `🎉 ${spec.roleLabel} Approved! ${durationDays}-Day Frame & Tag Unlocked`
+      : `🎉 ${spec.roleLabel} Approved! ${durationDays}-Day Tag Unlocked`;
+    const rewardBody = frameAsset
+      ? `Your ${spec.roleLabel} application has been approved! You have received a ${durationDays}-day "${frameAsset.name}" and "${tagAsset.name}" tag on your Yaro profile.`
+      : `Your ${spec.roleLabel} application has been approved! You have received a ${durationDays}-day "${tagAsset.name}" tag on your Yaro profile.`;
     await createNotification(
       String(targetUser._id),
-      `🎉 ${spec.roleLabel} Approved! ${durationDays}-Day Frame & Tag Unlocked`,
-      `Your ${spec.roleLabel} application has been approved! You have received a ${durationDays}-day "${frameAsset.name}" and "${tagAsset.name}" tag on your Yaro profile.`,
+      rewardTitle,
+      rewardBody,
       'system',
       {
         action: 'MyItems',
@@ -544,8 +595,8 @@ export async function grantRoleApprovalRewards(
     userId: targetUser.userId,
     roleKey: spec.roleKey,
     expiresAt,
-    frameName: frameAsset.name,
-    tagName: tagAsset.name,
+    frameName: frameAsset?.name,
+    tagName: tagAsset?.name,
   };
 }
 

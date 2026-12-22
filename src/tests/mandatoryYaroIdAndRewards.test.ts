@@ -66,7 +66,7 @@ test('Role approval reward specs map distinct role-matched Frames and Tags', () 
   assert.equal(seenTags.size, roles.length);
 });
 
-test('grantRoleApprovalRewards grants and auto-equips 7-day Frame and Role Tag on applicant Yaro account', async () => {
+test('grantRoleApprovalRewards grants only 7-day Role Tag (never a VIP frame) when no dedicated role frame exists', async () => {
   const now = new Date('2026-12-09T10:00:00.000Z');
   let savedCount = 0;
   const fakeUser: any = {
@@ -92,20 +92,17 @@ test('grantRoleApprovalRewards grants and auto-equips 7-day Frame and Role Tag o
 
   const expectedExpiryMs = now.getTime() + 7 * 24 * 60 * 60 * 1000;
   assert.equal(result.expiresAt?.getTime(), expectedExpiryMs);
-  assert.equal(fakeUser.storeInventory.length, 2);
+  assert.equal(fakeUser.storeInventory.length, 1);
 
   const frameEntry = fakeUser.storeInventory.find((i: any) => i.category === 'Frames');
   const tagEntry = fakeUser.storeInventory.find((i: any) => i.category === 'Tag');
-  assert.ok(frameEntry);
+  assert.equal(frameEntry, undefined);
   assert.ok(tagEntry);
-  assert.equal(frameEntry.durationDays, 7);
   assert.equal(tagEntry.durationDays, 7);
-  assert.equal(new Date(frameEntry.expiresAt).getTime(), expectedExpiryMs);
   assert.equal(new Date(tagEntry.expiresAt).getTime(), expectedExpiryMs);
 
-  assert.equal(fakeUser.equippedFrame, 'Country Manager Sovereign Frame');
-  assert.equal(fakeUser.equippedFrameAsset.name, 'Country Manager Sovereign Frame');
-  assert.equal(new Date(fakeUser.equippedFrameAsset.expiresAt).getTime(), expectedExpiryMs);
+  assert.equal(fakeUser.equippedFrame, undefined);
+  assert.equal(fakeUser.equippedFrameAsset, undefined);
 
   assert.equal(fakeUser.equippedTag, 'Country Manager');
   assert.equal(fakeUser.equippedTagAsset.name, 'Country Manager');
