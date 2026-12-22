@@ -24,10 +24,27 @@ const clean = (room: any) => {
   const { viewers, projectId, pin, ...data } = room.toObject
     ? room.toObject()
     : room;
+  const activeViewers =
+    data.status === 'live'
+      ? (viewers || []).filter((v: any) => v.heartbeatAt > lease())
+      : [];
+  const onlineViewers = activeViewers
+    .filter((v: any) => v.user && typeof v.user === 'object' && v.user._id)
+    .map((v: any) => ({
+      id: String(v.user._id),
+      _id: String(v.user._id),
+      userId: v.user.userId,
+      name: v.user.name || 'Viewer',
+      avatar: v.user.avatar || v.user.image || null,
+      image: v.user.image || v.user.avatar || null,
+      level: Number(v.user.level || 1),
+      isSvip: Boolean(v.user.equippedSvipId),
+    }));
   return {
     ...data,
     isPrivate: Boolean(data.isPrivate),
-    viewerCount: data.status === 'live' ? (viewers || []).filter((v: any) => v.heartbeatAt > lease()).length : 0,
+    viewerCount: activeViewers.length,
+    onlineViewers,
   };
 };
 const wrap = (handler: any) => async (req: any, res: any, next: any) => {
@@ -502,6 +519,56 @@ router.param("id", (req, res, next, id) => {
     return res.status(400).json({ success: false, message: "Invalid room ID" });
   next();
 });
+router.get(
+  "/rooms/:id/viewers",
+  wrap(async (req: any, res: any) => {
+    const room: any = await LiveBroadcast.findById(req.params.id)
+      .populate("host", "name image avatar gender userId level equippedSvipId")
+      .populate("viewers.user", "name image avatar gender userId level equippedSvipId")
+      .lean();
+    if (!room) {
+      return res.status(404).json({ success: false, message: "Live room not found." });
+    }
+    const activeCutoff = lease();
+    const seen = new Set<string>();
+    const list: any[] = [];
+    if (room.host && typeof room.host === "object" && room.host._id) {
+      const hid = String(room.host._id);
+      seen.add(hid);
+      list.push({
+        id: hid,
+        _id: hid,
+        userId: room.host.userId,
+        name: room.host.name || "Host",
+        avatar: room.host.avatar || room.host.image || null,
+        image: room.host.image || room.host.avatar || null,
+        level: Number(room.host.level || 1),
+        isSvip: Boolean(room.host.equippedSvipId),
+        isHost: true,
+      });
+    }
+    for (const v of room.viewers || []) {
+      if (v.heartbeatAt && new Date(v.heartbeatAt) <= activeCutoff) continue;
+      const u = v.user;
+      if (!u || typeof u !== "object" || !u._id) continue;
+      const uidStr = String(u._id);
+      if (seen.has(uidStr)) continue;
+      seen.add(uidStr);
+      list.push({
+        id: uidStr,
+        _id: uidStr,
+        userId: u.userId,
+        name: u.name || "Viewer",
+        avatar: u.avatar || u.image || null,
+        image: u.image || u.avatar || null,
+        level: Number(u.level || 1),
+        isSvip: Boolean(u.equippedSvipId),
+        isHost: false,
+      });
+    }
+    res.json({ success: true, data: list, count: list.length });
+  })
+);
 router.post(
   "/rooms/:id/join",
   wrap(async (req: any, res: any) => {
@@ -512,7 +579,8 @@ router.post(
       .populate("host", "name image avatar gender userId level equippedSvipId")
       .populate("guests.user", "name image avatar gender userId level")
       .populate("pk.rivalHost", "name image avatar gender userId level")
-      .populate("topContributors.user", "name image avatar gender userId level");
+      .populate("topContributors.user", "name image avatar gender userId level")
+      .populate("viewers.user", "name image avatar gender userId level equippedSvipId");
     if (!room) {
       room = await LiveBroadcast.findOne({
         _id: req.params.id,
@@ -665,7 +733,8 @@ router.post(
       .populate("host", "name image avatar gender userId level equippedSvipId")
       .populate("guests.user", "name image avatar gender userId level")
       .populate("pk.rivalHost", "name image avatar gender userId level")
-      .populate("topContributors.user", "name image avatar gender userId level");
+      .populate("topContributors.user", "name image avatar gender userId level")
+      .populate("viewers.user", "name image avatar gender userId level equippedSvipId");
     if (!fresh)
       return res
         .status(410)
