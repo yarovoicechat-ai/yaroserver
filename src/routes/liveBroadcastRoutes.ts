@@ -333,6 +333,17 @@ router.post(
         });
     }
     await expire();
+    // Auto-close any stale live room owned by this host so they never get stuck on 409 Conflict.
+    await LiveBroadcast.updateMany(
+      { host: req.user!.id, status: "live" },
+      {
+        $set: {
+          status: "ended",
+          endedAt: new Date(),
+          endReason: "Replaced by new live session",
+        },
+      }
+    );
     const { project, certificate } = await AgoraTokenService.resolveProject();
     if (!certificate)
       return res
@@ -616,7 +627,11 @@ router.post(
         },
       ]);
     }
-    const fresh = await LiveBroadcast.findOne({ _id: room._id, ...active() });
+    const fresh = await LiveBroadcast.findOne({ _id: room._id, ...active() })
+      .populate("host", "name image avatar gender userId level equippedSvipId")
+      .populate("guests.user", "name image avatar gender userId level")
+      .populate("pk.rivalHost", "name image avatar gender userId level")
+      .populate("topContributors.user", "name image avatar gender userId level");
     if (!fresh)
       return res
         .status(410)

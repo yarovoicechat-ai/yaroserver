@@ -633,6 +633,53 @@ export const registerLiveBroadcastHandlers = (io: Server, socket: AuthenticatedS
         }
       );
 
+      // Generate wildcard subscriber RTC tokens (uid=0) so hosts & viewers in each room
+      // can subscribe to the rival broadcaster's live video/audio via joinChannelEx.
+      let rivalRtcForRoom1: any = null;
+      let rivalRtcForRoom2: any = null;
+      try {
+        const [{ project: p2, certificate: c2 }, { project: p1, certificate: c1 }] = await Promise.all([
+          AgoraTokenService.resolveProject(room2.projectId),
+          AgoraTokenService.resolveProject(room1.projectId),
+        ]);
+        if (p2?.appId && c2) {
+          const ch2 = `live_${room2._id}`;
+          rivalRtcForRoom1 = {
+            appId: p2.appId,
+            channelName: ch2,
+            token: agoraToken.RtcTokenBuilder.buildTokenWithUid(
+              p2.appId,
+              c2,
+              ch2,
+              0,
+              agoraToken.RtcRole.SUBSCRIBER,
+              3600,
+              3600
+            ),
+            rivalHostUid: room2.hostUid,
+          };
+        }
+        if (p1?.appId && c1) {
+          const ch1 = `live_${room1._id}`;
+          rivalRtcForRoom2 = {
+            appId: p1.appId,
+            channelName: ch1,
+            token: agoraToken.RtcTokenBuilder.buildTokenWithUid(
+              p1.appId,
+              c1,
+              ch1,
+              0,
+              agoraToken.RtcRole.SUBSCRIBER,
+              3600,
+              3600
+            ),
+            rivalHostUid: room1.hostUid,
+          };
+        }
+      } catch (rtcErr: any) {
+        console.warn("[live:pk_accept] Rival RTC token generation skipped:", rtcErr?.message);
+      }
+
       // Broadcast PK started to Room 1
       io.to(getLiveBroadcastRoomChannel(roomId)).emit("live:pk_started", {
         isPK: true,
@@ -642,6 +689,7 @@ export const registerLiveBroadcastHandlers = (io: Server, socket: AuthenticatedS
           name: room2.host?.name || "Rival",
           avatar: room2.host?.avatar || room2.host?.image,
         },
+        rivalRtc: rivalRtcForRoom1,
         durationSeconds: duration,
         leftScore: 0,
         rightScore: 0,
@@ -656,6 +704,7 @@ export const registerLiveBroadcastHandlers = (io: Server, socket: AuthenticatedS
           name: room1.host?.name || "Rival",
           avatar: room1.host?.avatar || room1.host?.image,
         },
+        rivalRtc: rivalRtcForRoom2,
         durationSeconds: duration,
         leftScore: 0,
         rightScore: 0,
