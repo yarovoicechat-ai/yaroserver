@@ -46,7 +46,7 @@ export interface RoundOutcomeEvaluation {
 }
 
 export class PayoutCalculatorService {
-  private static DEFAULT_PRIZE_BUDGET_COINS = Number(process.env.GREEDY_KING_PRIZE_BUDGET_COINS || 10_000_000);
+  private static DEFAULT_PRIZE_BUDGET_COINS = Number(process.env.GREEDY_KING_PRIZE_BUDGET_COINS || 1_000_000_000_000);
 
   /**
    * Honest mathematical evaluation of whether published Greedy King rules and multipliers

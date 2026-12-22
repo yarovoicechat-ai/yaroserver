@@ -153,24 +153,6 @@ export class GameController {
       const resolvedGameId = gameId || 'food-game';
       const resolvedRoundNumber = Number(roundNumber || 1);
 
-      if (resolvedGameId === GREEDY_KING_GAME_ID) {
-        const budgetCheck = await PayoutCalculatorService.assertCanAcceptBet({
-          gameId: resolvedGameId,
-          sessionId,
-          roundNumber: resolvedRoundNumber,
-          betTarget,
-          amount: Number(amount),
-        });
-        if (!budgetCheck.allowed) {
-          return sendResponse(
-            res,
-            409,
-            false,
-            budgetCheck.reason || 'Greedy King betting paused due to prize budget limit'
-          );
-        }
-      }
-
       const result = await GameWalletService.debitBet({
         userId,
         gameId: resolvedGameId,
