@@ -41,7 +41,7 @@ const SettingsSchema = new Schema<ISettings>({
     callRatePerMinute: { type: Number, default: 600, min: 1 },
     hostSharePerMinute: { type: Number, default: 500, min: 0 },
     chatMessageCost: { type: Number, default: 10, min: 0 },
-    chatMessageLimit: { type: Number, default: 50, min: 1, max: 5000 },
+    chatMessageLimit: { type: Number, default: 200, min: 1, max: 5000 },
     welcomeRewardDiamonds: { type: Number, default: 100, min: 0 },
     referralRewardDiamonds: { type: Number, default: 50, min: 0 },
     defaultMaxAccountsPerDevice: { type: Number, default: 1, min: 1 },
