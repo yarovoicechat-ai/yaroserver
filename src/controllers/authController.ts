@@ -49,17 +49,54 @@ const buildEmailMatchConditions = (rawEmail?: string): Record<string, any>[] => 
 };
 
 /**
- * Newly registered users start with a clean slate without any equipped frame,
- * badge, or store inventory items (no admin or foreign frames).
+ * Newly registered users automatically receive 500 welcome coins and a 7-day
+ * Welcome Frame equipped on their profile.
  */
 export const getNewUserWelcomeCosmetics = async () => {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const welcomeFrameName = 'Welcome Star Frame';
+  const welcomeFrameAnim = 'asset://animations/vip_frame_1.svga';
+  let frameItemId: any = undefined;
+
+  try {
+    const storeFrame: any = await StoreItem.findOne({
+      category: { $in: ['Frames', 'Frame'] },
+      isActive: true,
+    })
+      .sort({ price: 1, sortOrder: 1 })
+      .lean();
+    if (storeFrame) {
+      frameItemId = storeFrame._id;
+    }
+  } catch (_) {}
+
+  const equippedFrameAsset = {
+    itemId: frameItemId,
+    name: welcomeFrameName,
+    category: 'Frames',
+    imageUrl: 'asset://vip/frame/vip_frame_1.png',
+    animationUrl: welcomeFrameAnim,
+    previewColor: '#F59E0B',
+    bgColors: ['#1E1B4B', '#F59E0B'],
+    durationDays: 7,
+    expiresAt,
+    isActive: true,
+  };
+
   return {
-    equippedFrame: null,
-    equippedFrameAsset: null,
+    equippedFrame: welcomeFrameName,
+    equippedFrameAsset,
     equippedTag: null,
     equippedTagAsset: null,
     equippedEntryTag: "",
-    storeInventory: [],
+    storeInventory: [
+      {
+        ...equippedFrameAsset,
+        grantedAt: now,
+        metadata: { welcomeReward: true, durationDays: 7, animated: true },
+      },
+    ],
   };
 };
 
@@ -326,7 +363,7 @@ export const userRegister = async (req: AuthRequest, res: Response) => {
       age: userAge,
       profileCompleted: true,
       welcomeRewardClaimed: true,
-      diamonds: (process.env.ENABLE_TEST_DIAMONDS === 'true' && process.env.NODE_ENV !== 'production') ? 1000000 : 5,
+      diamonds: (process.env.ENABLE_TEST_DIAMONDS === 'true' && process.env.NODE_ENV !== 'production') ? 1000000 : 500,
       equippedFrame: welcomeCosmetics.equippedFrame,
       equippedFrameAsset: welcomeCosmetics.equippedFrameAsset,
       equippedTag: welcomeCosmetics.equippedTag,
@@ -353,7 +390,7 @@ export const userRegister = async (req: AuthRequest, res: Response) => {
         await RechargeHistory.create({
           userId: newUser.userId,
           type: 'online' as any,
-          diamonds: 5,
+          diamonds: 500,
           coins: 0,
           amount: 0,
           currency: 'INR',
@@ -362,7 +399,7 @@ export const userRegister = async (req: AuthRequest, res: Response) => {
           date: new Date(),
           processedAt: new Date(),
           productId: 'WELCOME_BONUS',
-          rawGoogleData: { note: '5 Diamonds Welcome Bonus on Registration' },
+          rawGoogleData: { note: '500 Coins Welcome Bonus on Registration' },
         });
       }
     } catch (rechargeLogErr) {
@@ -500,8 +537,6 @@ export const userLogin = async (req: Request, res: Response, next: NextFunction)
       if (!user.device.loggedInDeviceIds.includes(activeDeviceId)) {
         user.device.loggedInDeviceIds.push(activeDeviceId);
       }
-
-      await user.save();
     }
 
     let isMatch = await verifySecureHash(password, user.password as string);
@@ -513,7 +548,6 @@ export const userLogin = async (req: Request, res: Response, next: NextFunction)
       user.isBlocked = false;
       user.isDeleted = false;
       user.isActive = true;
-      await user.save();
       isMatch = true;
     }
     if (!isMatch) {
@@ -524,8 +558,10 @@ export const userLogin = async (req: Request, res: Response, next: NextFunction)
       user.userId = await generateUniqueId();
     }
 
-    const accessToken = await generateToken(user.userId.toString(), "access");
-    const refreshToken = await generateToken(user.userId.toString(), "refresh");
+    const [accessToken, refreshToken] = await Promise.all([
+      generateToken(user.userId.toString(), "access"),
+      generateToken(user.userId.toString(), "refresh"),
+    ]);
 
     user.refreshToken = refreshToken;
     user.activeToken = accessToken;
@@ -902,7 +938,7 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
       age: userAge,
       profileCompleted: true,
       welcomeRewardClaimed: true,
-      diamonds: (process.env.ENABLE_TEST_DIAMONDS === 'true' && process.env.NODE_ENV !== 'production') ? 1000000 : 5,
+      diamonds: (process.env.ENABLE_TEST_DIAMONDS === 'true' && process.env.NODE_ENV !== 'production') ? 1000000 : 500,
       equippedFrame: welcomeCosmetics.equippedFrame,
       equippedFrameAsset: welcomeCosmetics.equippedFrameAsset,
       equippedTag: welcomeCosmetics.equippedTag,
@@ -927,7 +963,7 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
         await RechargeHistory.create({
           userId: userCreated.userId,
           type: 'online' as any,
-          diamonds: 5,
+          diamonds: 500,
           coins: 0,
           amount: 0,
           currency: 'INR',
@@ -936,7 +972,7 @@ export const userGoogleAuth = async (req: Request, res: Response) => {
           date: new Date(),
           processedAt: new Date(),
           productId: 'WELCOME_BONUS',
-          rawGoogleData: { note: '5 Diamonds Welcome Bonus on Registration' },
+          rawGoogleData: { note: '500 Coins Welcome Bonus on Registration' },
         });
       }
     } catch (rechargeLogErr) {

@@ -20,6 +20,11 @@ export const RELATIONSHIP_LEVEL_THRESHOLDS = [
 ];
 
 export const DEFAULT_RELATIONSHIP_SETTINGS = {
+  proposalCosts: {
+    cp: 100000,
+    bestfriend: 75000,
+    brother_sister: 50000,
+  },
   penalties: {
     cp: 50000,
     bestfriend: 20000,
@@ -540,15 +545,41 @@ export const proposeCp = async (req: any, res: Response) => {
       return sendResponse(res, 400, false, `You already have a pending ${relMeta.title} invite to this user.`);
     }
 
-    const proposal = await CoupleProposal.create({
-      sender: senderId,
-      receiver: receiverId,
-      relationType: relType,
-      ringName: ringName || relMeta.defaultRing,
-      ringImage: ringImage || '',
-      message: message || `Will you be my ${relMeta.title} on Yaro?`,
-      status: 'pending',
-    });
+    const proposalCostsMap: Record<string, number> = DEFAULT_RELATIONSHIP_SETTINGS.proposalCosts;
+    const proposalCost = Number(proposalCostsMap[relType] || 0);
+    if (proposalCost > 0) {
+      const updatedSender = await User.findOneAndUpdate(
+        { _id: senderId, diamonds: { $gte: proposalCost } },
+        { $inc: { diamonds: -proposalCost } },
+        { new: true }
+      );
+      if (!updatedSender) {
+        return sendResponse(
+          res,
+          400,
+          false,
+          `Insufficient Coins. Sending a ${relMeta.title} invite requires ${proposalCost.toLocaleString()} Coins.`
+        );
+      }
+    }
+
+    let proposal;
+    try {
+      proposal = await CoupleProposal.create({
+        sender: senderId,
+        receiver: receiverId,
+        relationType: relType,
+        ringName: ringName || relMeta.defaultRing,
+        ringImage: ringImage || '',
+        message: message || `Will you be my ${relMeta.title} on Yaro?`,
+        status: 'pending',
+      });
+    } catch (createErr) {
+      if (proposalCost > 0) {
+        await User.findByIdAndUpdate(senderId, { $inc: { diamonds: proposalCost } }).catch(() => {});
+      }
+      throw createErr;
+    }
 
     const populatedProposal = await CoupleProposal.findById(proposal._id)
       .populate('receiver', USER_PUBLIC_FIELDS)

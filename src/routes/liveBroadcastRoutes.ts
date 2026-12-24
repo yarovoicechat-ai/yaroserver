@@ -11,6 +11,7 @@ import { AgoraTokenService } from "../services/agora/agoraToken.service";
 import { GiftTransaction, Gift } from "../gift/gift.model";
 import { GiftService } from "../gift/gift.service";
 import { User } from '../models/user.model';
+import { CoinsTransaction } from '../models/spentCoinModel';
 import { getIOOptional } from "../sockets";
 import { getLiveBroadcastRoomChannel } from "../sockets/liveBroadcastSocket";
 import { incrementLiveSupporter, reserveLiveGuest } from '../services/liveBroadcastState';
@@ -134,6 +135,100 @@ router.get(
       req.query.range === "monthly" ? 30 : req.query.range === "weekly" ? 7 : 1;
     const since = new Date(Date.now() - days * 86400000);
     const isRoom = metric === "rooms" || metric === "room";
+    const isGame = metric === "game" || metric === "games";
+
+    if (isGame) {
+      const { GameTransaction } = await import("../modules/games/game.models/gameTransaction.model");
+      let gameRows = await GameTransaction.aggregate([
+        {
+          $match: {
+            createdAt: { $gte: since },
+            type: "WIN",
+            status: "COMPLETED",
+            amount: { $gt: 0 },
+          },
+        },
+        {
+          $group: {
+            _id: "$userId",
+            score: { $sum: "$amount" },
+          },
+        },
+        { $match: { _id: { $ne: null }, score: { $gt: 0 } } },
+        { $sort: { score: -1, _id: 1 } },
+        { $limit: 50 },
+        {
+          $lookup: {
+            from: "users",
+            localField: "_id",
+            foreignField: "_id",
+            as: "user",
+          },
+        },
+        { $unwind: "$user" },
+        {
+          $match: {
+            "user.isDeleted": { $ne: true },
+            "user.isBlocked": { $ne: true },
+          },
+        },
+      ]);
+
+      if (!gameRows.length) {
+        gameRows = await CoinsTransaction.aggregate([
+          {
+            $match: {
+              createdAt: { $gte: since },
+              type: "game_win",
+              hostEarning: { $gt: 0 },
+            },
+          },
+          {
+            $group: {
+              _id: "$userId",
+              score: { $sum: "$hostEarning" },
+            },
+          },
+          { $match: { _id: { $ne: null }, score: { $gt: 0 } } },
+          { $sort: { score: -1, _id: 1 } },
+          { $limit: 50 },
+          {
+            $lookup: {
+              from: "users",
+              localField: "_id",
+              foreignField: "_id",
+              as: "user",
+            },
+          },
+          { $unwind: "$user" },
+          {
+            $match: {
+              "user.isDeleted": { $ne: true },
+              "user.isBlocked": { $ne: true },
+            },
+          },
+        ]);
+      }
+
+      const data = gameRows.map((row: any) => ({
+        id: String(row.user._id),
+        userId: row.user.userId,
+        name: row.user.name || "Player",
+        image: row.user.image || row.user.avatar || null,
+        avatar: row.user.avatar || row.user.image || null,
+        level: Number(row.user.wealthLevel || row.user.level || 1),
+        wealthLevel: Number(row.user.wealthLevel || row.user.level || 1),
+        charmLevel: Number(row.user.charmLevel || row.user.level || 1),
+        isSvip: Boolean(row.user.isSvip || row.user.equippedSvipId),
+        svipLevel: Number(row.user.svipLevel || (row.user.isSvip ? 1 : 0)),
+        equippedTag: row.user.equippedTag || null,
+        equippedTagAsset: row.user.equippedTagAsset || null,
+        role: row.user.role || "user",
+        game: Number(row.score || 0),
+        score: Number(row.score || 0),
+      }));
+      return res.json({ success: true, data });
+    }
 
     if (isRoom) {
       const { Room } = await import("../models/room.model");

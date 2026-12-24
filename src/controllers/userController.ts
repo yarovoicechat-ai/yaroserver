@@ -1728,51 +1728,41 @@ export const requestDeletion = async (req: AuthRequest, res: Response) => {
       return sendResponse(res, 400, false, "Account is already deleted");
     }
 
-    const deletionTimestamp = Date.now();
-    const anonymizedPhone = userDoc.phoneNumber ? `deleted_${userDoc._id}_${deletionTimestamp}` : "";
-    const anonymizedEmail = userDoc.email ? `deleted_${userDoc._id}_${deletionTimestamp}@deleted.yaroapp.in` : "";
-
-    // 1. Immediately soft-delete and anonymize personal information
-    userDoc.isDeleted = true;
-    userDoc.name = "Deleted User";
-    userDoc.bio = "";
-    userDoc.image = "";
-    userDoc.audio = "";
-    userDoc.phoneNumber = anonymizedPhone;
-    userDoc.email = anonymizedEmail;
-    userDoc.googleId = "";
-    userDoc.refreshToken = "";
-    userDoc.activeToken = "";
-    userDoc.fcmToken = "";
-    userDoc.lastOnline = new Date();
-    await userDoc.save();
-
-    try {
-      const { invalidateHostCache } = await import('../services/user.service');
-      invalidateHostCache();
-    } catch (cacheErr: any) {
-      console.warn('Failed to invalidate host cache on account deletion:', cacheErr?.message);
+    const existingPending = await DeletionRequest.findOne({
+      userId: requesterObjectId,
+      status: "pending",
+    });
+    if (existingPending) {
+      return sendResponse(res, 200, true, "Your account deletion request is already pending review on the admin panel.", {
+        deletionId: existingPending._id,
+        status: "pending",
+      });
     }
 
-    // 2. Record deletion request as completed/approved
+    // Create a PENDING deletion request — the account is only deleted after panel approval.
     const request = await DeletionRequest.create({
       userId: requesterObjectId,
       yaroId: String(userDoc.userId),
-      meethiId: String(userDoc.userId),
-      name: "Deleted User",
+      meethiId: String(userDoc.meethiId || userDoc.userId),
+      name: userDoc.name || "User",
       role: userDoc.role || "user",
-      phoneNumber: anonymizedPhone,
+      phoneNumber: userDoc.phoneNumber || "",
+      originalEmail: userDoc.email || "",
+      originalPhoneNumber: userDoc.phoneNumber || "",
+      originalGoogleId: userDoc.googleId || "",
+      originalUserName: userDoc.userName || "",
+      originalImage: userDoc.image || "",
       reason: reason ? reason.trim() : "User requested account deletion from settings",
-      status: "approved"
+      status: "pending",
     });
 
-    return sendResponse(res, 200, true, "Your account has been deleted successfully and personal data anonymized.", {
+    return sendResponse(res, 200, true, "Your account deletion request has been sent to the admin panel for approval.", {
       deletionId: request._id,
-      status: "deleted"
+      status: "pending",
     });
   } catch (error: any) {
     await Logger("requestDeletion", error);
-    return sendResponse(res, 500, false, error.message || "Failed to process account deletion");
+    return sendResponse(res, 500, false, error.message || "Failed to submit account deletion request");
   }
 };
 
@@ -2155,8 +2145,37 @@ export const buildFullUserProfileData = async (userDocOrLean: any, requesterId?:
   const hasRoomLock = activeLockExpMs > nowMs;
   const resolvedRoomLockExpiresAt = hasRoomLock ? new Date(activeLockExpMs) : null;
 
+  let ownedAgency: any = null;
+  try {
+    ownedAgency = await Agency.findOne({
+      $or: [{ ownerId: user._id }, { ownerUserId: user.userId }],
+      isDeleted: { $ne: true },
+    })
+      .select('_id agencyCode name status')
+      .lean();
+  } catch (err: any) {
+    console.log('[UserProfile] Agency lookup notice:', err.message);
+  }
+  const hasAgencyFlag = Boolean(
+    user.isAgency ||
+    user.isAgencyOwner ||
+    user.hasAgency ||
+    user.agencyId ||
+    ownedAgency ||
+    user.role === 'agency'
+  );
+
   return {
     ...user,
+    isAgency: hasAgencyFlag,
+    isAgencyOwner: Boolean(user.isAgencyOwner || ownedAgency || user.role === 'agency'),
+    hasAgency: hasAgencyFlag,
+    agencyId: user.agencyId || (ownedAgency ? String(ownedAgency._id) : null),
+    agencyCode: user.agencyCode || ownedAgency?.agencyCode || null,
+    appFeatures: {
+      ...(user.appFeatures || {}),
+      agencyPortal: Boolean(user.appFeatures?.agencyPortal || hasAgencyFlag),
+    },
     roomLockExpiresAt: resolvedRoomLockExpiresAt,
     hasRoomLock,
     isFollowing,

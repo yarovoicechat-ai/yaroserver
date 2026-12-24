@@ -1329,12 +1329,12 @@ export const getDeletionRequests = async (req: Request, res: Response, next: Nex
 export const processDeletionRequest = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
         const { id } = req.params;
-        const { action } = req.body; // 'approve' | 'reject'
-        if (!['approve', 'reject'].includes(action)) {
-            return sendResponse(res, 400, false, 'Action must be approve or reject');
+        const { action } = req.body; // 'approve' | 'reject' | 'recover'
+        if (!['approve', 'reject', 'recover'].includes(action)) {
+            return sendResponse(res, 400, false, 'Action must be approve, reject, or recover');
         }
 
-        const delReq = await DeletionRequest.findById(id);
+        const delReq: any = await DeletionRequest.findById(id);
         if (!delReq) {
             return sendResponse(res, 404, false, 'Deletion request not found');
         }
@@ -1344,22 +1344,96 @@ export const processDeletionRequest = async (req: Request, res: Response, next: 
         }
 
         if (action === 'approve') {
-            delReq.status = 'approved';
-            await delReq.save();
+            const user: any = await User.findById(delReq.userId);
+            if (user && !user.isDeleted) {
+                if (!delReq.originalEmail && user.email) delReq.originalEmail = user.email;
+                if (!delReq.originalPhoneNumber && user.phoneNumber) delReq.originalPhoneNumber = user.phoneNumber;
+                if (!delReq.originalGoogleId && user.googleId) delReq.originalGoogleId = user.googleId;
+                if (!delReq.originalUserName && user.userName) delReq.originalUserName = user.userName;
+                if (!delReq.originalImage && user.image) delReq.originalImage = user.image;
+                if (!delReq.name || delReq.name === 'Deleted User') delReq.name = user.name || 'User';
 
-            // Find user and soft-delete them
-            const user = await User.findById(delReq.userId);
-            if (user) {
                 const suffix = `_deleted_${Date.now()}`;
                 if (user.phoneNumber) user.phoneNumber = user.phoneNumber + suffix;
                 if (user.email) user.email = user.email + suffix;
                 if (user.userName) user.userName = user.userName + suffix;
+                if (user.googleId) user.googleId = user.googleId + suffix;
                 user.isDeleted = true;
+                user.refreshToken = '';
+                user.activeToken = '';
                 await user.save();
             }
+            delReq.status = 'approved';
+            await delReq.save();
 
             await logAudit(req, 'APPROVE_DELETION', String(delReq.userId), `Approved deletion request ID: ${id}`);
             return sendResponse(res, 200, true, 'User deletion approved and soft deleted successfully');
+        } else if (action === 'recover') {
+            const oldUser: any = await User.findById(delReq.userId);
+            if (!oldUser) {
+                return sendResponse(res, 404, false, 'Original deleted user account not found');
+            }
+
+            const stripDeletedSuffix = (val?: string) =>
+                String(val || '').replace(/(_deleted_|_replaced_)\d+.*$/i, '').trim();
+
+            const restoredEmail = String(delReq.originalEmail || stripDeletedSuffix(oldUser.email)).trim();
+            const restoredPhone = String(delReq.originalPhoneNumber || stripDeletedSuffix(oldUser.phoneNumber)).trim();
+            const restoredGoogleId = String(delReq.originalGoogleId || stripDeletedSuffix(oldUser.googleId)).trim();
+            const restoredUserName = String(delReq.originalUserName || stripDeletedSuffix(oldUser.userName)).trim();
+            const restoredName = (delReq.name && delReq.name !== 'Deleted User') ? delReq.name : (oldUser.name !== 'Deleted User' ? oldUser.name : `User ${oldUser.userId || ''}`);
+
+            // If a newer account was created with the same Gmail / Google ID / Phone, archive/remove it first so the old account takes over cleanly
+            const conflictOrs: any[] = [];
+            if (restoredEmail) conflictOrs.push({ email: new RegExp(`^${restoredEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+            if (restoredGoogleId) conflictOrs.push({ googleId: restoredGoogleId });
+            if (restoredPhone) conflictOrs.push({ phoneNumber: restoredPhone });
+            if (restoredUserName) conflictOrs.push({ userName: restoredUserName });
+
+            let replacedUserId: any = null;
+            if (conflictOrs.length > 0) {
+                const newerDuplicates = await User.find({
+                    _id: { $ne: oldUser._id },
+                    isDeleted: { $ne: true },
+                    $or: conflictOrs,
+                });
+                const ts = Date.now();
+                for (const dup of newerDuplicates) {
+                    replacedUserId = dup._id;
+                    if (dup.email) dup.email = `${dup.email}_replaced_${ts}`;
+                    if (dup.phoneNumber) dup.phoneNumber = `${dup.phoneNumber}_replaced_${ts}`;
+                    if (dup.googleId) dup.googleId = `${dup.googleId}_replaced_${ts}`;
+                    if (dup.userName) dup.userName = `${dup.userName}_replaced_${ts}`;
+                    dup.isDeleted = true;
+                    dup.refreshToken = '';
+                    dup.activeToken = '';
+                    await dup.save();
+                }
+            }
+
+            oldUser.isDeleted = false;
+            oldUser.isBlocked = false;
+            oldUser.isActive = true;
+            if (restoredName) oldUser.name = restoredName;
+            if (restoredEmail) oldUser.email = restoredEmail;
+            if (restoredPhone) oldUser.phoneNumber = restoredPhone;
+            if (restoredGoogleId) oldUser.googleId = restoredGoogleId;
+            if (restoredUserName) oldUser.userName = restoredUserName;
+            if (delReq.originalImage) oldUser.image = delReq.originalImage;
+            await oldUser.save();
+
+            delReq.status = 'recovered';
+            delReq.recoveredAt = new Date();
+            delReq.replacedUserId = replacedUserId;
+            await delReq.save();
+
+            await logAudit(req, 'RECOVER_DELETED_ACCOUNT', String(oldUser._id), `Recovered deleted account ${oldUser.userId}${replacedUserId ? ` (replaced newer duplicate ${replacedUserId})` : ''}`);
+            return sendResponse(res, 200, true, replacedUserId
+                ? 'Old account recovered and newer duplicate account removed successfully.'
+                : 'Deleted account recovered successfully.', {
+                recoveredUserId: oldUser.userId,
+                replacedUserId,
+            });
         } else {
             delReq.status = 'rejected';
             await delReq.save();

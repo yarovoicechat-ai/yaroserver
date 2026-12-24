@@ -267,39 +267,39 @@ export class GameController {
         });
       }
 
-      if (
-        (gameId === GREEDY_KING_GAME_ID || String(gameId || '').toLowerCase().includes('greedy')) &&
-        result.success &&
-        !result.alreadyProcessed &&
-        amountToCredit > 0
-      ) {
-        void (async () => {
-          try {
-            const io = getIO();
-            if (!io) return;
-            const winner: any = await User.findById(userId)
-              .select('userId name image avatar')
-              .lean();
-            const spotRule = getSpotRule(String(betTarget || ''));
-            const resolvedMultiplier = mult > 1 ? mult : (spotRule?.multiplier || mult || 5);
-            io.emit('greedy_king:win_banner', {
-              id: payoutIdempotencyKey,
-              gameId,
-              gameName: 'Greedy King',
-              userId: String(winner?.userId || ''),
-              userMongoId: String(userId),
-              userName: String(winner?.name || 'Player'),
-              avatar: String(winner?.image || winner?.avatar || ''),
-              winAmount: amountToCredit,
-              multiplier: resolvedMultiplier,
-              spotId: spotRule?.spotId || String(betTarget || ''),
-              spotName: spotRule?.displayName || String(betTarget || 'Greedy'),
-              timestamp: Date.now(),
-            });
-          } catch (broadcastErr: any) {
-            console.warn('[GreedyKing] Win banner broadcast notice:', broadcastErr?.message);
-          }
-        })();
+      if (result.success && !result.alreadyProcessed && amountToCredit > 0) {
+        const lowerGameId = String(gameId || '').toLowerCase();
+        const isGreedy = gameId === GREEDY_KING_GAME_ID || lowerGameId.includes('greedy');
+        const isTeenPatti = lowerGameId.includes('teen');
+        if (isGreedy || isTeenPatti) {
+          void (async () => {
+            try {
+              const io = getIO();
+              if (!io) return;
+              const winner: any = await User.findById(userId)
+                .select('userId name image avatar')
+                .lean();
+              const spotRule = isGreedy ? getSpotRule(String(betTarget || '')) : null;
+              const resolvedMultiplier = mult > 1 ? mult : (spotRule?.multiplier || mult || (isTeenPatti ? 2 : 5));
+              io.emit('greedy_king:win_banner', {
+                id: payoutIdempotencyKey,
+                gameId,
+                gameName: isTeenPatti ? 'Teen Patti' : 'Greedy King',
+                userId: String(winner?.userId || ''),
+                userMongoId: String(userId),
+                userName: String(winner?.name || 'Player'),
+                avatar: String(winner?.image || winner?.avatar || ''),
+                winAmount: amountToCredit,
+                multiplier: resolvedMultiplier,
+                spotId: isTeenPatti ? 'teen_patti' : (spotRule?.spotId || String(betTarget || '')),
+                spotName: isTeenPatti ? String(betTarget || 'Teen Patti') : (spotRule?.displayName || String(betTarget || 'Greedy')),
+                timestamp: Date.now(),
+              });
+            } catch (broadcastErr: any) {
+              console.warn('[GameWin] Win banner broadcast notice:', broadcastErr?.message);
+            }
+          })();
+        }
       }
 
       return sendResponse(res, 200, true, 'Payout credited successfully', {
