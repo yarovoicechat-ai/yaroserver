@@ -1092,12 +1092,30 @@ export const removeRoomAdmin = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    const currentAdmins = new Set((state.admins || []).map(String));
-    currentAdmins.delete(targetUserId);
-    state.admins = Array.from(currentAdmins);
+    const targetAliases = new Set<string>([targetUserId, normalizeRoomId(targetUserId)].filter(Boolean));
+    try {
+      const targetLookup: any[] = [];
+      if (mongoose.Types.ObjectId.isValid(targetUserId)) targetLookup.push({ _id: targetUserId });
+      const numTarget = Number(targetUserId);
+      if (Number.isSafeInteger(numTarget) && numTarget > 0) targetLookup.push({ userId: numTarget });
+      if (targetLookup.length) {
+        const targetDoc: any = await User.findOne({ $or: targetLookup }).select('_id userId').lean();
+        if (targetDoc?._id) targetAliases.add(String(targetDoc._id));
+        if (targetDoc?.userId !== undefined && targetDoc?.userId !== null) {
+          targetAliases.add(String(targetDoc.userId));
+          targetAliases.add(normalizeRoomId(String(targetDoc.userId)));
+        }
+      }
+    } catch (_) {}
 
-    const { saveVoiceRoomState } = await import('../sockets/voiceRoomSocket');
+    state.admins = (state.admins || []).map(String).filter((admId) => {
+      const clean = String(admId).trim();
+      return !targetAliases.has(clean) && !targetAliases.has(normalizeRoomId(clean));
+    });
+
+    const { saveVoiceRoomState, persistRoomModerationToDb } = await import('../sockets/voiceRoomSocket');
     await saveVoiceRoomState(state);
+    void persistRoomModerationToDb(roomId, state);
 
     const io = getIOOptional();
     if (io) {
@@ -1106,6 +1124,7 @@ export const removeRoomAdmin = async (req: AuthRequest, res: Response) => {
         admins: state.admins,
         bannedChatUsers: state.bannedChatUsers || [],
         mutedUsers: state.mutedUsers || [],
+        mutedBy: state.mutedBy || {},
       };
       io.to(`voice_room_channel:${roomId}`).emit('voice_room:admin_updated', {
         roomId,

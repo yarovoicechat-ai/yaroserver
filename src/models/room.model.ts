@@ -26,6 +26,9 @@ export interface IRoom extends Document {
     seatSkinId?: string;
     seatSkinAsset?: any;
     showSeatCharm?: boolean;
+    admins?: string[];
+    mutedUsers?: string[];
+    mutedBy?: Record<string, 'official' | 'owner' | 'admin'>;
     isBanned?: boolean;
     bannedAt?: Date;
     bannedBy?: string;
@@ -78,6 +81,9 @@ const RoomSchema = new Schema<IRoom>({
     seatSkinId: { type: String, default: null },
     seatSkinAsset: { type: Schema.Types.Mixed, default: null },
     showSeatCharm: { type: Boolean, default: false },
+    admins: { type: [String], default: [] },
+    mutedUsers: { type: [String], default: [] },
+    mutedBy: { type: Schema.Types.Mixed, default: {} },
     isBanned: { type: Boolean, default: false },
     bannedAt: { type: Date },
     bannedBy: { type: String, default: null },

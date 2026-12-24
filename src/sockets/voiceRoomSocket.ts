@@ -334,6 +334,106 @@ const removeMatchingUserId = (list: unknown, targetUserId: string): string[] => 
   return list.map(String).filter((entry) => entry !== targetUserId && normalizeRoomId(entry) !== normTarget);
 };
 
+const hasAnyMatchingUserId = (list: unknown, candidates: string[]): boolean => {
+  if (!Array.isArray(list) || !candidates.length) return false;
+  return candidates.some((cid) => cid && hasMatchingUserId(list, cid));
+};
+
+const removeAnyMatchingUserId = (list: unknown, candidates: string[]): string[] => {
+  if (!Array.isArray(list) || !candidates.length) return Array.isArray(list) ? list.map(String) : [];
+  let next = list.map(String);
+  for (const cid of candidates) {
+    if (cid) next = removeMatchingUserId(next, cid);
+  }
+  return next;
+};
+
+const resolveUserIdAliases = async (state: VoiceRoomState, requestedId: string): Promise<string[]> => {
+  const clean = String(requestedId || '').trim();
+  const ids = new Set<string>();
+  if (clean) ids.add(clean);
+  const members: any[] = [
+    ...Object.values(state.onlineUsers || {}),
+    ...state.seats.map((seat) => seat.user).filter(Boolean),
+  ];
+  for (const member of members) {
+    const memberIds = [member?.userId, member?.id, member?._id].filter(Boolean).map((v) => String(v).trim());
+    if (memberIds.some((mid) => mid === clean || (clean && normalizeRoomId(mid) === normalizeRoomId(clean)))) {
+      memberIds.forEach((mid) => ids.add(mid));
+    }
+  }
+  try {
+    const lookup: any[] = [];
+    for (const candidate of Array.from(ids)) {
+      if (Types.ObjectId.isValid(candidate)) lookup.push({ _id: candidate });
+      const num = Number(candidate);
+      if (Number.isSafeInteger(num) && num > 0) lookup.push({ userId: num });
+    }
+    if (lookup.length) {
+      const dbUser: any = await User.findOne({ $or: lookup }).select('_id userId').lean();
+      if (dbUser?._id) ids.add(String(dbUser._id));
+      if (dbUser?.userId !== undefined && dbUser?.userId !== null) ids.add(String(dbUser.userId));
+    }
+  } catch (_) {}
+  return Array.from(ids).filter(Boolean);
+};
+
+const getMutedByRoleForAliases = (
+  mutedBy: Record<string, 'official' | 'owner' | 'admin'> | undefined,
+  aliases: string[],
+): 'official' | 'owner' | 'admin' | null => {
+  if (!mutedBy || typeof mutedBy !== 'object') return null;
+  let found: 'official' | 'owner' | 'admin' | null = null;
+  const rank: Record<string, number> = { admin: 1, owner: 2, official: 3 };
+  for (const alias of aliases) {
+    const keys = [alias, normalizeRoomId(alias)].filter(Boolean);
+    for (const k of keys) {
+      const role = mutedBy[k];
+      if (role && (!found || (rank[role] || 0) > (rank[found] || 0))) {
+        found = role;
+      }
+    }
+  }
+  return found;
+};
+
+const deleteMutedByAliases = (
+  mutedBy: Record<string, 'official' | 'owner' | 'admin'> | undefined,
+  aliases: string[],
+): void => {
+  if (!mutedBy || typeof mutedBy !== 'object') return;
+  for (const alias of aliases) {
+    delete mutedBy[alias];
+    const norm = normalizeRoomId(alias);
+    if (norm) delete mutedBy[norm];
+  }
+};
+
+export const persistRoomModerationToDb = async (roomId: string, state: VoiceRoomState): Promise<void> => {
+  const canonicalId = normalizeRoomId(roomId);
+  try {
+    await Room.updateOne(
+      {
+        $or: [
+          { channelName: canonicalId },
+          { channelName: String(roomId) },
+          { customDisplayId: canonicalId },
+          { uniqueId: canonicalId },
+        ],
+      },
+      {
+        $set: {
+          admins: Array.isArray(state.admins) ? state.admins.map(String) : [],
+          mutedUsers: Array.isArray(state.mutedUsers) ? state.mutedUsers.map(String) : [],
+          mutedBy: state.mutedBy && typeof state.mutedBy === 'object' ? state.mutedBy : {},
+        },
+      },
+    );
+  } catch (err) {
+    console.warn(`[VoiceRoom] Persist moderation warning for ${canonicalId}:`, err);
+  }
+};
+
 const isRoomOwnerSocket = async (
   socket: AuthenticatedSocket,
   roomId: string,
@@ -557,7 +657,9 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
           !parsed.onlineUsers ||
           !Array.isArray(parsed.admins) ||
           !Array.isArray(parsed.bannedChatUsers) ||
-          !Array.isArray(parsed.mutedUsers);
+          !Array.isArray(parsed.mutedUsers) ||
+          !parsed.mutedBy ||
+          typeof parsed.mutedBy !== 'object';
         const needsRoomMetadata =
           parsed.coverImage === undefined ||
           parsed.about === undefined ||
@@ -569,6 +671,7 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
         parsed.admins = Array.isArray(parsed.admins) ? parsed.admins.map(String) : [];
         parsed.bannedChatUsers = Array.isArray(parsed.bannedChatUsers) ? parsed.bannedChatUsers.map(String) : [];
         parsed.mutedUsers = Array.isArray(parsed.mutedUsers) ? parsed.mutedUsers.map(String) : [];
+        parsed.mutedBy = parsed.mutedBy && typeof parsed.mutedBy === 'object' ? parsed.mutedBy : {};
 
         try {
           Object.assign(parsed, resizeRoomSeats(parsed, parsed.seatCount || defaultSeatsCount));
@@ -589,9 +692,20 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
                 { uniqueId: String(roomId) },
               ],
             })
-              .select("coverImage about title isLocked mode +pinHash ownerId uniqueId customDisplayId isCustomId badgeUrl badgeIconUrl uniqueIdBadge")
+              .select("coverImage about title isLocked mode +pinHash ownerId uniqueId customDisplayId isCustomId badgeUrl badgeIconUrl uniqueIdBadge admins mutedUsers mutedBy")
               .populate("ownerId", "userId uniqueId customDisplayId displayId storeInventory equippedCustomId")
               .lean();
+            if (needsStateUpgrade && mRoom) {
+              if (!parsed.admins.length && Array.isArray(mRoom.admins) && mRoom.admins.length) {
+                parsed.admins = mRoom.admins.map(String);
+              }
+              if (!parsed.mutedUsers.length && Array.isArray(mRoom.mutedUsers) && mRoom.mutedUsers.length) {
+                parsed.mutedUsers = mRoom.mutedUsers.map(String);
+              }
+              if (!Object.keys(parsed.mutedBy).length && mRoom.mutedBy && typeof mRoom.mutedBy === 'object') {
+                parsed.mutedBy = mRoom.mutedBy;
+              }
+            }
             if (parsed.coverImage === undefined) parsed.coverImage = mRoom?.coverImage || "";
             if (parsed.about === undefined) parsed.about = mRoom?.about || "";
             if (!parsed.title && mRoom?.title) parsed.title = mRoom.title;
@@ -679,7 +793,7 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
         { uniqueId: String(roomId) },
       ],
     })
-      .select("seatCount title channelName uniqueId customDisplayId isCustomId coverImage about themeId themeAsset seatSkinId seatSkinAsset showSeatCharm isLocked mode +pinHash ownerId")
+      .select("seatCount title channelName uniqueId customDisplayId isCustomId coverImage about themeId themeAsset seatSkinId seatSkinAsset showSeatCharm isLocked mode +pinHash ownerId admins mutedUsers mutedBy")
       .populate("ownerId", "userId uniqueId customDisplayId displayId")
       .lean();
   } catch (err) {
@@ -729,9 +843,10 @@ export const getVoiceRoomState = async (roomId: string, defaultSeatsCount = 8, h
     mode: (persistedRoom?.isLocked && persistedRoom?.pinHash) ? 'Private (PIN)' : (persistedRoom?.mode || 'Public'),
     hasPin: Boolean(persistedRoom?.pinHash),
     pendingLiveRequests: {},
-    admins: [],
+    admins: Array.isArray(persistedRoom?.admins) ? persistedRoom.admins.map(String) : [],
     bannedChatUsers: [],
-    mutedUsers: [],
+    mutedUsers: Array.isArray(persistedRoom?.mutedUsers) ? persistedRoom.mutedUsers.map(String) : [],
+    mutedBy: persistedRoom?.mutedBy && typeof persistedRoom.mutedBy === 'object' ? persistedRoom.mutedBy : {},
     updatedAt: Date.now(),
   };
 
@@ -1279,17 +1394,24 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       (socket as any).voiceUser = userData;
 
       // Owner / Official mute lock persists across reconnects until explicitly unmuted.
-      // Only ensure users NOT in mutedUsers do not retain stale seat mute if unmuted earlier.
-      const isForceMutedUser = hasMatchingUserId(state.mutedUsers, String(userData.userId));
+      // Check all user ID forms (numeric userId + Mongo _id).
+      const joinUserIds = [
+        String(userData.userId || ''),
+        String((userData as any)?._id || ''),
+        String((userData as any)?.id || ''),
+        String(authUserDbId || ''),
+      ].filter(Boolean);
+      const isForceMutedUser = hasAnyMatchingUserId(state.mutedUsers, joinUserIds);
       if (isForceMutedUser) {
-        state.seats = state.seats.map((seat) =>
-          String(seat.user?.userId || '') === String(userData.userId)
+        state.seats = state.seats.map((seat) => {
+          const seatIds = [seat.user?.userId, (seat.user as any)?._id, (seat.user as any)?.id].filter(Boolean).map(String);
+          return seatIds.some((sid) => joinUserIds.includes(sid))
             ? { ...seat, isMuted: true }
-            : seat,
-        );
+            : seat;
+        });
       }
 
-      const mutedByOfficial = state.mutedBy?.[String(userData.userId)] === 'official';
+      const mutedByOfficial = getMutedByRoleForAliases(state.mutedBy, joinUserIds) === 'official';
       const bannedChatByOfficial = state.bannedChatBy?.[String(userData.userId)] === 'official';
       if (scopedPowers?.hasRoomImmunity || isGlobalManager) {
         if (!bannedChatByOfficial) {
@@ -1771,6 +1893,13 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
 
       const targetUserId = String(targetSeat.user?.userId || "");
+      const targetUserAliases = targetUserId
+        ? Array.from(new Set([
+            targetUserId,
+            String((targetSeat.user as any)?._id || ''),
+            String((targetSeat.user as any)?.id || ''),
+          ].filter(Boolean)))
+        : [];
       const isTargetProtected = targetUserId
         ? await isProtectedRoomUserId(targetUserId, actorCaps.roomTargets)
         : false;
@@ -1787,8 +1916,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
 
       const requestedMute = Boolean(data.isMuted);
-      const isCurrentlyForceMuted = Boolean(targetUserId && hasMatchingUserId(state.mutedUsers, targetUserId));
-      const mutedByRole = state.mutedBy?.[targetUserId] || state.mutedBy?.[normalizeRoomId(targetUserId)] || 'owner';
+      const isCurrentlyForceMuted = Boolean(targetUserAliases.length && hasAnyMatchingUserId(state.mutedUsers, targetUserAliases));
+      const mutedByRole = getMutedByRoleForAliases(state.mutedBy, targetUserAliases) || 'owner';
       if (!requestedMute && isCurrentlyForceMuted) {
         if (mutedByRole === 'official' && !isActorOfficial) {
           socket.emit("voice_room:error", { message: "You were muted by an official moderator and cannot unmute yourself" });
@@ -1805,21 +1934,23 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       }
 
       let nextMuted: boolean;
+      let moderationChanged = false;
       if (isModerator && (!isOwnSeat || requestedMute || actorCaps.canMute || isActorOwner)) {
         nextMuted = requestedMute;
         if (!nextMuted) {
-          state.mutedUsers = removeMatchingUserId(state.mutedUsers, targetUserId);
-          if (state.mutedBy) {
-            delete state.mutedBy[targetUserId];
-            delete state.mutedBy[normalizeRoomId(targetUserId)];
+          if (isCurrentlyForceMuted) {
+            state.mutedUsers = removeAnyMatchingUserId(state.mutedUsers, targetUserAliases);
+            deleteMutedByAliases(state.mutedBy, targetUserAliases);
+            moderationChanged = true;
           }
         } else if (targetUserId && !isOwnSeat) {
           if (!state.mutedUsers) state.mutedUsers = [];
-          if (!hasMatchingUserId(state.mutedUsers, targetUserId)) {
+          if (!hasAnyMatchingUserId(state.mutedUsers, targetUserAliases)) {
             state.mutedUsers.push(targetUserId);
           }
           if (!state.mutedBy) state.mutedBy = {};
           state.mutedBy[targetUserId] = isActorOfficial ? 'official' : (isActorOwner ? 'owner' : 'admin');
+          moderationChanged = true;
         }
       } else {
         if (isCurrentlyForceMuted && !requestedMute) {
@@ -1832,24 +1963,30 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       state.seats[seatIndex].isMuted = nextMuted;
       if (!state.mutedBy) state.mutedBy = {};
       await saveVoiceRoomState(state);
+      if (moderationChanged) {
+        void persistRoomModerationToDb(roomId, state);
+      }
 
       const mutePayload = {
         roomId,
         seatIndex,
         isMuted: nextMuted,
         seats: state.seats,
+        mutedUsers: state.mutedUsers || [],
+        mutedBy: state.mutedBy || {},
       };
 
       io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:seat_muted", mutePayload);
-      if (!isOwnSeat || !nextMuted) {
-        io.to(socketRoomChannel).emit("voice_room:moderation_state", {
+      if (moderationChanged || !isOwnSeat || !nextMuted) {
+        io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:moderation_state", {
           roomId,
           admins: state.admins || [],
           bannedChatUsers: state.bannedChatUsers || [],
           mutedUsers: state.mutedUsers || [],
+          mutedBy: state.mutedBy || {},
         });
         if (!isOwnSeat && targetUserId) {
-          io.to(socketRoomChannel).emit("voice_room:force_mute", { roomId, targetUserId, isMuted: nextMuted });
+          io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:force_mute", { roomId, targetUserId, isMuted: nextMuted });
         }
       }
       if (rawRoomId !== roomId) {
@@ -2289,21 +2426,29 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         return;
       }
 
-      const currentAdmins = new Set((state.admins || []).map(String));
-      if (currentAdmins.has(targetUserId)) currentAdmins.delete(targetUserId);
-      else currentAdmins.add(targetUserId);
-      state.admins = Array.from(currentAdmins);
+      const targetAliases = await resolveUserIdAliases(state, requestedTargetUserId);
+      const isCurrentlyAdmin = hasAnyMatchingUserId(state.admins, targetAliases);
+      if (isCurrentlyAdmin) {
+        state.admins = removeAnyMatchingUserId(state.admins, targetAliases);
+      } else {
+        const nextAdmins = removeAnyMatchingUserId(state.admins, targetAliases);
+        nextAdmins.push(targetUserId);
+        state.admins = nextAdmins;
+      }
       await saveVoiceRoomState(state);
+      void persistRoomModerationToDb(roomId, state);
       const modPayload = {
         roomId,
         admins: state.admins,
         bannedChatUsers: state.bannedChatUsers || [],
         mutedUsers: state.mutedUsers || [],
+        mutedBy: state.mutedBy || {},
       };
-      io.to(`voice_room_channel:${roomId}`).emit("voice_room:moderation_state", modPayload);
-      if (rawRoomId !== roomId) {
-        io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:moderation_state", modPayload);
-      }
+      io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:admin_updated", {
+        roomId,
+        admins: state.admins,
+      });
+      io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:moderation_state", modPayload);
     } catch (err: any) {
       console.error("[VoiceRoom] Admin assignment error:", err);
       socket.emit("voice_room:error", { message: "Could not update room admin" });
@@ -2395,13 +2540,14 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         return;
       }
 
-      const isCurrentlyMuted = hasMatchingUserId(state.mutedUsers, targetUserId);
+      const targetAliases = await resolveUserIdAliases(state, requestedTargetUserId);
+      const isCurrentlyMuted = hasAnyMatchingUserId(state.mutedUsers, targetAliases);
       const isMuted = (data as any)?.isMuted !== undefined
         ? Boolean((data as any).isMuted)
         : !isCurrentlyMuted;
 
       if (!isMuted && isCurrentlyMuted) {
-        const lockedBy = state.mutedBy?.[targetUserId] || state.mutedBy?.[normalizeRoomId(targetUserId)] || 'owner';
+        const lockedBy = getMutedByRoleForAliases(state.mutedBy, targetAliases) || 'owner';
         if (lockedBy === 'official' && !isActorOfficial) {
           socket.emit("voice_room:error", { message: "Only an official moderator can unmute this user" });
           return;
@@ -2414,28 +2560,28 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
 
       if (!state.mutedBy) state.mutedBy = {};
       if (isMuted) {
-        const nextSet = new Set((state.mutedUsers || []).map(String));
-        nextSet.add(targetUserId);
-        state.mutedUsers = Array.from(nextSet);
+        const nextList = removeAnyMatchingUserId(state.mutedUsers, targetAliases);
+        nextList.push(targetUserId);
+        state.mutedUsers = nextList;
         state.mutedBy[targetUserId] = isActorOfficial ? 'official' : (isActorOwner ? 'owner' : 'admin');
       } else {
-        state.mutedUsers = removeMatchingUserId(state.mutedUsers, targetUserId);
-        delete state.mutedBy[targetUserId];
-        delete state.mutedBy[normalizeRoomId(targetUserId)];
+        state.mutedUsers = removeAnyMatchingUserId(state.mutedUsers, targetAliases);
+        deleteMutedByAliases(state.mutedBy, targetAliases);
       }
-      const targetSeat = state.seats.find((seat) =>
-        String(seat.user?.userId || "") === targetUserId ||
-        normalizeRoomId(String(seat.user?.userId || "")) === normalizeRoomId(targetUserId)
-      );
+      const targetSeat = state.seats.find((seat) => {
+        const seatIds = [seat.user?.userId, (seat.user as any)?._id, (seat.user as any)?.id].filter(Boolean).map(String);
+        return seatIds.some((sid) => targetAliases.includes(sid) || normalizeRoomId(sid) === normalizeRoomId(targetUserId));
+      });
       if (targetSeat) targetSeat.isMuted = isMuted;
       await saveVoiceRoomState(state);
+      void persistRoomModerationToDb(roomId, state);
 
-      const roomChannel = `voice_room_channel:${roomId}`;
       io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:moderation_state", {
         roomId,
         admins: state.admins || [],
         bannedChatUsers: state.bannedChatUsers || [],
         mutedUsers: state.mutedUsers,
+        mutedBy: state.mutedBy || {},
       });
       if (targetSeat) {
         io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:seat_muted", {
@@ -2443,6 +2589,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
           seatIndex: targetSeat.seatIndex,
           isMuted,
           seats: state.seats,
+          mutedUsers: state.mutedUsers,
+          mutedBy: state.mutedBy || {},
         });
       }
       io.to(getVoiceRoomChannels(roomId, rawRoomId)).emit("voice_room:force_mute", { roomId, targetUserId, isMuted });
@@ -2858,9 +3006,8 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         state.hostUser = null;
       }
 
-      if (targetUserId) {
-        state.mutedUsers = (state.mutedUsers || []).filter((id) => String(id) !== String(targetUserId));
-      }
+      // Preserve forced room mute locks (mutedUsers / mutedBy) across leave & rejoin.
+      // A muted user stays muted until explicitly unmuted by an authorized moderator.
 
       await saveVoiceRoomState(state);
       if (vacatedIndices.length > 0 && targetUserId) {
