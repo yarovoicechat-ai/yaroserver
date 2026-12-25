@@ -1138,7 +1138,13 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         }
       }
 
-      const state = await getVoiceRoomState(roomId, data.customSeats || 8, authorizedHost ? userData : null);
+      const isOfficialAccount = Boolean(
+        (user as any)?.isOfficial ||
+        isGlobalManager ||
+        joinScopedPowers?.isFullPower
+      );
+      const shouldAutoSeatHost = Boolean(authorizedHost && !isOfficialAccount);
+      const state = await getVoiceRoomState(roomId, data.customSeats || 8, shouldAutoSeatHost ? userData : null);
       if (!state.onlineUsers) state.onlineUsers = {};
       const stateScopeTargets = [
         ...joinScopeCandidates,
@@ -1316,7 +1322,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       if (data.roomTitle) state.title = data.roomTitle;
       let ownerSeatUpdated = false;
       let refreshedMemberSeatIndex: number | null = null;
-      if (authorizedHost) {
+      if (shouldAutoSeatHost) {
         state.hostUser = userData;
         // BUG #1: Ensure Room Owner automatically occupies mic seat 0 (preserving any active mute lock)
         const ownerForceMuted = hasMatchingUserId(state.mutedUsers, String(userData.userId));
@@ -1340,7 +1346,7 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         }
         ownerSeatUpdated = true;
       }
-      if (!authorizedHost) {
+      if (!shouldAutoSeatHost) {
         const myIds = new Set([userData.userId, userData._id, userData.id].filter(Boolean).map(String));
         const occupiedSeat = state.seats.find(seat =>
           [seat.user?.userId, (seat.user as any)?._id, (seat.user as any)?.id].filter(Boolean).some(id => myIds.has(String(id)))
