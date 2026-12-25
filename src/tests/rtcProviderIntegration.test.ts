@@ -295,3 +295,80 @@ test('9. Unauthorized management API role rejected with HTTP 403', () => {
   assert.equal(nextCalled, false);
   assert.equal(status, 403);
 });
+
+test('10. Yaro RTC JWT verifies issuer/audience/user/room binding, revocation, replay, and wss:// in prod', () => {
+  const { YaroRtcSessionService, YaroRtcNotConfiguredError } = require('../services/yaroRtcSession.service');
+  process.env.YARO_RTC_SIGNING_SECRET = 'test_yaro_rtc_signing_secret_123456';
+  process.env.YARO_RTC_SIGNALING_URL = 'wss://rtc-signal.test.local:8443';
+  process.env.YARO_RTC_SFU_URL = 'https://rtc-sfu.test.local:8443';
+  process.env.YARO_RTC_MEDIA_URL = 'https://rtc-media.test.local:8443';
+
+  const creds = YaroRtcSessionService.issueCredentials({
+    scope: 'voiceRooms',
+    roomId: 'r10',
+    channelName: 'voiceroom_r10',
+    userId: 'u10',
+    role: 'publisher',
+  });
+
+  const verified = YaroRtcSessionService.verifySessionToken(creds.sessionToken, {
+    expectedUserId: 'u10',
+    expectedRoomId: 'r10',
+    consumeReplay: true,
+  });
+  assert.equal(verified.iss, 'yaro-rtc-control');
+  assert.equal(verified.aud, 'yaro-rtc-media');
+
+  // Replay rejected
+  assert.throws(
+    () => YaroRtcSessionService.verifySessionToken(creds.sessionToken, { consumeReplay: true }),
+    /replay detected/
+  );
+
+  // Revocation rejected
+  YaroRtcSessionService.revokeSessionToken(verified.jti);
+  assert.throws(
+    () => YaroRtcSessionService.verifySessionToken(creds.sessionToken),
+    /revoked/
+  );
+
+  // Production enforces wss://
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  process.env.YARO_RTC_SIGNALING_URL = 'ws://insecure.local:8443';
+  try {
+    assert.throws(
+      () =>
+        YaroRtcSessionService.issueCredentials({
+          scope: 'voiceRooms',
+          roomId: 'r10',
+          channelName: 'voiceroom_r10',
+          userId: 'u10',
+          role: 'publisher',
+        }),
+      YaroRtcNotConfiguredError
+    );
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+    process.env.YARO_RTC_SIGNALING_URL = 'wss://rtc-signal.test.local:8443';
+  }
+});
+
+test('11. getClientAgoraConfig blocks Agora client config when YARO_RTC is active', async () => {
+  const store = setupIntegrationStore();
+  await RtcProviderService.switchProvider({
+    targetProvider: 'YARO_RTC',
+    adminId: store.adminId,
+    reason: 'Block client Agora config',
+  });
+  const { getClientAgoraConfig } = require('../controllers/agoraManagementController');
+  let status = 0;
+  let body: any = null;
+  await getClientAgoraConfig({} as any, {
+    status(c: number) { status = c; return this; },
+    json(b: any) { body = b; return this; },
+  } as any, () => {});
+  assert.equal(status, 409);
+  assert.equal(body?.code, 'RTC_PROVIDER_MISMATCH');
+});
+

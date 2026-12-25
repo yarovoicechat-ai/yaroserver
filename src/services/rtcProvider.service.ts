@@ -253,12 +253,19 @@ export class RtcProviderService {
     ]);
 
     const anyConfigured = Boolean(signalingUrl || sfuUrl || mediaUrl || turnUrl);
-    const allOk = sig.ok && sfu.ok && media.ok && turn.ok;
+    const configValid = Boolean(signalingUrl && sfuUrl && mediaUrl && turnUrl);
+    const signalingReachable = sig.ok;
+    const sfuControlHealthy = sfu.ok;
+    const turnReachable = turn.ok;
+    // HTTP/TCP probe alone never proves UDP media connectivity; requires explicit media readiness flag or verified UDP probe
+    const udpMediaReady = Boolean(media.ok && process.env.YARO_RTC_UDP_MEDIA_VERIFIED === 'true');
+    const endToEndReady = configValid && signalingReachable && sfuControlHealthy && udpMediaReady && turnReachable;
+
     const anyOk = sig.ok || sfu.ok || media.ok || turn.ok;
 
     const status = !anyConfigured
       ? 'UNCONFIGURED'
-      : allOk
+      : endToEndReady
         ? 'HEALTHY'
         : anyOk
           ? 'DEGRADED'
@@ -266,18 +273,24 @@ export class RtcProviderService {
 
     return {
       status: status as 'CONFIGURED' | 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY' | 'UNCONFIGURED',
+      configValid,
+      signalingReachable,
+      sfuControlHealthy,
+      udpMediaReady,
+      turnReachable,
+      endToEndReady,
       signalingStatus: sig.status,
       sfuStatus: sfu.status,
-      mediaStatus: media.status,
+      mediaStatus: udpMediaReady ? media.status : media.ok ? `${media.status} (UDP Unverified)` : media.status,
       turnStatus: turn.status,
       lastCheckedAt: new Date(),
       latencyMs: Date.now() - started,
       message: !anyConfigured
         ? 'Yaro RTC (mediasoup) server URLs are not configured in environment.'
-        : allOk
-          ? 'All Yaro RTC (Signaling, SFU, Media, TURN) services are reachable.'
+        : endToEndReady
+          ? 'All Yaro RTC (Signaling, SFU, UDP Media, TURN) services are verified.'
           : anyOk
-            ? 'Some Yaro RTC services are unreachable or not configured.'
+            ? 'Control plane reachable, but full UDP media / end-to-end readiness is not verified.'
             : 'All configured Yaro RTC services are unreachable.',
     };
   }

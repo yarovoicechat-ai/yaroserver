@@ -67,6 +67,19 @@ export class YaroRtcSessionService {
       );
     }
 
+    const isProd = process.env.NODE_ENV === 'production';
+    if (isProd) {
+      if (!signalingUrl.startsWith('wss://')) {
+        throw new YaroRtcNotConfiguredError('Production Yaro RTC signalingUrl must use wss://');
+      }
+      if (sfuUrl && !sfuUrl.startsWith('https://')) {
+        throw new YaroRtcNotConfiguredError('Production Yaro RTC sfuUrl must use https://');
+      }
+      if (mediaUrl && !mediaUrl.startsWith('https://')) {
+        throw new YaroRtcNotConfiguredError('Production Yaro RTC mediaUrl must use https://');
+      }
+    }
+
     const iceServers: YaroRtcIceServer[] = [
       { urls: ['stun:stun.l.google.com:19302'] },
     ];
@@ -105,7 +118,11 @@ export class YaroRtcSessionService {
         jti: crypto.randomUUID(),
       },
       secret,
-      { expiresIn: ttl }
+      {
+        expiresIn: ttl,
+        issuer: 'yaro-rtc-control',
+        audience: 'yaro-rtc-media',
+      }
     );
 
     return {
@@ -122,6 +139,45 @@ export class YaroRtcSessionService {
       sessionToken,
       expiresAt,
     };
+  }
+
+  private static revokedJtis = new Set<string>();
+  private static consumedReplayJtis = new Set<string>();
+
+  static revokeSessionToken(jti: string) {
+    if (jti) this.revokedJtis.add(String(jti));
+  }
+
+  static verifySessionToken(
+    token: string,
+    opts?: { expectedUserId?: string; expectedRoomId?: string; consumeReplay?: boolean }
+  ) {
+    const secret = this.getSigningSecret();
+    const decoded = jwt.verify(token, secret, {
+      issuer: 'yaro-rtc-control',
+      audience: 'yaro-rtc-media',
+      clockTolerance: 5,
+    }) as Record<string, any>;
+
+    if (decoded.provider !== 'YARO_RTC') {
+      throw new Error('Invalid RTC token provider binding');
+    }
+    if (!decoded.jti || this.revokedJtis.has(String(decoded.jti))) {
+      throw new Error('RTC session token has been revoked');
+    }
+    if (opts?.consumeReplay) {
+      if (this.consumedReplayJtis.has(String(decoded.jti))) {
+        throw new Error('RTC session token replay detected');
+      }
+      this.consumedReplayJtis.add(String(decoded.jti));
+    }
+    if (opts?.expectedUserId && String(decoded.sub) !== String(opts.expectedUserId)) {
+      throw new Error('RTC session token userId mismatch');
+    }
+    if (opts?.expectedRoomId && String(decoded.roomId) !== String(opts.expectedRoomId)) {
+      throw new Error('RTC session token roomId mismatch');
+    }
+    return decoded;
   }
 }
 

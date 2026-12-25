@@ -198,6 +198,11 @@ export const updateSwitchPolicy = async (req: Request, res: Response, next: Next
 
 export const getClientAgoraConfig = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { RtcProviderMismatchError, RtcProviderService } = await import('../services/rtcProvider.service');
+    const provider = await RtcProviderService.resolveProviderForSession('voiceRooms', null);
+    if (provider !== 'AGORA') {
+      throw new RtcProviderMismatchError(`Active RTC provider is ${provider}. Agora client config is disabled.`);
+    }
     const { project, configVersion } = await AgoraTokenService.resolveProject();
     return res.status(200).json({
       success: true,
@@ -210,6 +215,7 @@ export const getClientAgoraConfig = async (req: Request, res: Response, next: Ne
       },
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: err?.message || 'Config error' });
+    const status = Number(err?.statusCode) || 500;
+    return res.status(status).json({ success: false, code: err?.code, message: err?.message || 'Config error' });
   }
 };

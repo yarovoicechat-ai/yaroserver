@@ -388,6 +388,9 @@ export const registerLiveBroadcastHandlers = (io: Server, socket: AuthenticatedS
 
       const guestUid = uid(targetUserId);
 
+      const { RtcSessionService } = await import('../services/yaroRtcSession.service');
+      await RtcSessionService.assertLiveStreamingProvider((room as any).rtcProvider || 'AGORA');
+
       // Generate Agora Publisher Token for the accepted guest
       const { project, certificate } = await AgoraTokenService.resolveProject(room.projectId);
       const guestToken = agoraToken.RtcTokenBuilder.buildTokenWithUid(

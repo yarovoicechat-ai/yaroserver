@@ -17,6 +17,12 @@ export interface IAgoraHealthSnapshot {
 
 export interface IYaroRtcHealthSnapshot {
   status: 'CONFIGURED' | 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY' | 'UNCONFIGURED';
+  configValid?: boolean;
+  signalingReachable?: boolean;
+  sfuControlHealthy?: boolean;
+  udpMediaReady?: boolean;
+  turnReachable?: boolean;
+  endToEndReady?: boolean;
   signalingStatus: string;
   sfuStatus: string;
   mediaStatus: string;
@@ -98,6 +104,12 @@ const RtcProviderConfigSchema = new Schema<IRtcProviderConfig>(
       },
       yaroRtc: {
         status: { type: String, enum: ['CONFIGURED', 'HEALTHY', 'DEGRADED', 'UNHEALTHY', 'UNCONFIGURED'], default: 'UNCONFIGURED' },
+        configValid: { type: Boolean, default: false },
+        signalingReachable: { type: Boolean, default: false },
+        sfuControlHealthy: { type: Boolean, default: false },
+        udpMediaReady: { type: Boolean, default: false },
+        turnReachable: { type: Boolean, default: false },
+        endToEndReady: { type: Boolean, default: false },
         signalingStatus: { type: String, default: 'Not Configured' },
         sfuStatus: { type: String, default: 'Not Configured' },
         mediaStatus: { type: String, default: 'Not Configured' },

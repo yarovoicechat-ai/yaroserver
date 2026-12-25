@@ -1096,6 +1096,7 @@ router.post(
       return res.status(400).json({ success: false, message: `Maximum ${limit} guest(s) allowed` });
     }
     const guestUid = uid(targetUserId);
+    await RtcSessionService.assertLiveStreamingProvider((room as any).rtcProvider || 'AGORA');
     const { project, certificate } = await AgoraTokenService.resolveProject(room.projectId);
     const guestToken = agoraToken.RtcTokenBuilder.buildTokenWithUid(
       project.appId,
