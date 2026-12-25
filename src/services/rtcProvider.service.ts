@@ -1,0 +1,433 @@
+import net from 'net';
+import { Types } from 'mongoose';
+import {
+  IRtcProviderConfig,
+  RtcEnvironment,
+  RtcProviderConfig,
+  RtcProviderType,
+  RtcServiceScope,
+} from '../models/rtcProviderConfig.model';
+import { AgoraProject } from '../models/agoraProject.model';
+import { AuditLog } from '../models/auditLog.model';
+import { decryptAgoraSecret } from './agora/agoraSecurity';
+
+export class RtcProviderDisabledError extends Error {
+  statusCode = 503;
+  code = 'RTC_PROVIDER_DISABLED';
+  constructor(message = 'All RTC providers are currently disabled for maintenance. New sessions cannot be started.') {
+    super(message);
+    this.name = 'RtcProviderDisabledError';
+  }
+}
+
+export class RtcProviderConflictError extends Error {
+  statusCode = 409;
+  code = 'RTC_PROVIDER_CONFLICT';
+  constructor(message: string) {
+    super(message);
+    this.name = 'RtcProviderConflictError';
+  }
+}
+
+export class RtcMutualExclusionError extends Error {
+  statusCode = 400;
+  code = 'MUTUAL_EXCLUSION_VIOLATION';
+  constructor(message = 'AGORA and YARO_RTC cannot be enabled simultaneously.') {
+    super(message);
+    this.name = 'RtcMutualExclusionError';
+  }
+}
+
+// Per-environment in-process mutex queue to serialize concurrent switch requests
+const envLockQueues = new Map<string, Promise<unknown>>();
+
+async function withEnvironmentLock<T>(environment: RtcEnvironment, fn: () => Promise<T>): Promise<T> {
+  const prev = envLockQueues.get(environment) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  envLockQueues.set(environment, prev.then(() => current));
+
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+async function probeEndpoint(rawUrl: string | undefined, timeoutMs = 2500): Promise<{ ok: boolean; status: string; latencyMs: number }> {
+  if (!rawUrl || !String(rawUrl).trim()) {
+    return { ok: false, status: 'Not Configured', latencyMs: 0 };
+  }
+  const trimmed = String(rawUrl).trim();
+  const started = Date.now();
+  try {
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(trimmed, { method: 'GET', signal: controller.signal });
+        const latencyMs = Date.now() - started;
+        return {
+          ok: res.status < 500,
+          status: res.status < 500 ? `Online (${res.status})` : `Error (${res.status})`,
+          latencyMs,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    // Parse host:port (e.g. turn:host:3478 or host:port or wss://host:port)
+    const normalized = trimmed.replace(/^(wss?|turns?|tcp|udp):\/\//i, '').replace(/^(turn|stun):/i, '').split('/')[0];
+    const [host, portStr] = normalized.split(':');
+    const port = Number(portStr) || (trimmed.startsWith('wss') ? 443 : trimmed.startsWith('turn') ? 3478 : 80);
+    if (!host) return { ok: false, status: 'Invalid URL', latencyMs: 0 };
+
+    return await new Promise((resolve) => {
+      const socket = new net.Socket();
+      let settled = false;
+      const done = (ok: boolean, status: string) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        resolve({ ok, status, latencyMs: Date.now() - started });
+      };
+      socket.setTimeout(timeoutMs);
+      socket.on('connect', () => done(true, 'Reachable'));
+      socket.on('timeout', () => done(false, 'Timeout'));
+      socket.on('error', () => done(false, 'Unreachable'));
+      socket.connect(port, host);
+    });
+  } catch {
+    return { ok: false, status: 'Unreachable', latencyMs: Date.now() - started };
+  }
+}
+
+export class RtcProviderService {
+  static async getOrCreateConfig(environment: RtcEnvironment = 'production'): Promise<IRtcProviderConfig> {
+    let config = await RtcProviderConfig.findOne({ environment });
+    if (!config) {
+      config = await RtcProviderConfig.create({
+        environment,
+        activeProvider: 'AGORA',
+        agoraEnabled: true,
+        yaroRtcEnabled: false,
+        perServiceEnabled: false,
+        serviceScopes: {
+          voiceCalls: 'AGORA',
+          videoCalls: 'AGORA',
+          voiceRooms: 'AGORA',
+          liveStreaming: 'AGORA',
+        },
+        version: 1,
+      });
+    }
+    return config;
+  }
+
+  /**
+   * Resolves the provider for a session.
+   * Existing sessions MUST stay on `existingSessionProvider` and never silently switch.
+   */
+  static async resolveProviderForSession(
+    scope: RtcServiceScope,
+    existingSessionProvider?: RtcProviderType | null,
+    environment: RtcEnvironment = 'production'
+  ): Promise<'AGORA' | 'YARO_RTC'> {
+    if (existingSessionProvider === 'AGORA' || existingSessionProvider === 'YARO_RTC') {
+      return existingSessionProvider;
+    }
+
+    const config = await this.getOrCreateConfig(environment);
+    const selected: RtcProviderType = config.perServiceEnabled
+      ? config.serviceScopes?.[scope] || config.activeProvider
+      : config.activeProvider;
+
+    if (selected === 'NONE' || (!config.agoraEnabled && !config.yaroRtcEnabled)) {
+      throw new RtcProviderDisabledError(
+        'RTC services are currently disabled by the administrator. Please try again later.'
+      );
+    }
+
+    if (selected === 'YARO_RTC' && !config.yaroRtcEnabled && !config.perServiceEnabled) {
+      throw new RtcProviderDisabledError('Yaro RTC is currently disabled.');
+    }
+
+    return selected === 'YARO_RTC' ? 'YARO_RTC' : 'AGORA';
+  }
+
+  static async checkAgoraHealth() {
+    const started = Date.now();
+    const envAppId = String(process.env.AGORA_APP_ID || '').trim();
+    const project = await AgoraProject.findOne({ isEnabled: true }).sort({ isActive: -1, priority: 1 }).select('+appCertificateEncrypted').lean();
+
+    const appId = project?.appId || envAppId;
+    const appIdConfigured = Boolean(appId && appId.length >= 16);
+    let tokenServiceStatus = 'Not Configured';
+    let hasCert = Boolean(process.env.AGORA_APP_CERTIFICATE);
+
+    if (project?.appCertificateEncrypted) {
+      try {
+        const decrypted = decryptAgoraSecret(project.appCertificateEncrypted);
+        hasCert = Boolean(decrypted && decrypted.length >= 16);
+      } catch {
+        hasCert = false;
+      }
+    }
+
+    if (appIdConfigured && hasCert) {
+      tokenServiceStatus = 'Operational';
+    } else if (appIdConfigured) {
+      tokenServiceStatus = 'App ID Only (No Certificate)';
+    }
+
+    const status = appIdConfigured && hasCert ? 'HEALTHY' : appIdConfigured ? 'DEGRADED' : 'UNCONFIGURED';
+    return {
+      status: status as 'HEALTHY' | 'DEGRADED' | 'UNCONFIGURED',
+      connectionStatus: appIdConfigured ? 'Configured' : 'Missing App ID',
+      appIdConfigured,
+      appIdPreview: appIdConfigured ? `${appId.slice(0, 6)}...${appId.slice(-4)}` : '',
+      tokenServiceStatus,
+      lastCheckedAt: new Date(),
+      latencyMs: Date.now() - started,
+      message:
+        status === 'HEALTHY'
+          ? 'Agora App ID and token signing certificate verified.'
+          : status === 'DEGRADED'
+            ? 'Agora App ID present, but signing certificate is missing.'
+            : 'No Agora App ID configured.',
+    };
+  }
+
+  static async checkYaroRtcHealth() {
+    const started = Date.now();
+    const signalingUrl = process.env.YARO_RTC_SIGNALING_URL || process.env.MEDIASOUP_SIGNALING_URL;
+    const sfuUrl = process.env.YARO_RTC_SFU_URL || process.env.MEDIASOUP_SFU_URL;
+    const mediaUrl = process.env.YARO_RTC_MEDIA_URL || process.env.MEDIASOUP_MEDIA_URL;
+    const turnUrl = process.env.YARO_RTC_TURN_URL || process.env.TURN_SERVER_URL;
+
+    const [sig, sfu, media, turn] = await Promise.all([
+      probeEndpoint(signalingUrl),
+      probeEndpoint(sfuUrl),
+      probeEndpoint(mediaUrl),
+      probeEndpoint(turnUrl),
+    ]);
+
+    const anyConfigured = Boolean(signalingUrl || sfuUrl || mediaUrl || turnUrl);
+    const allOk = sig.ok && sfu.ok && media.ok && turn.ok;
+    const anyOk = sig.ok || sfu.ok || media.ok || turn.ok;
+
+    const status = !anyConfigured
+      ? 'UNCONFIGURED'
+      : allOk
+        ? 'HEALTHY'
+        : anyOk
+          ? 'DEGRADED'
+          : 'UNREACHABLE';
+
+    return {
+      status: status as 'HEALTHY' | 'DEGRADED' | 'UNCONFIGURED' | 'UNREACHABLE',
+      signalingStatus: sig.status,
+      sfuStatus: sfu.status,
+      mediaStatus: media.status,
+      turnStatus: turn.status,
+      lastCheckedAt: new Date(),
+      latencyMs: Date.now() - started,
+      message: !anyConfigured
+        ? 'Yaro RTC (mediasoup) server URLs are not configured in environment.'
+        : allOk
+          ? 'All Yaro RTC (Signaling, SFU, Media, TURN) services are reachable.'
+          : 'One or more Yaro RTC services are unreachable or not configured.',
+    };
+  }
+
+  static async runHealthCheck(
+    target: 'AGORA' | 'YARO_RTC' | 'ALL' = 'ALL',
+    environment: RtcEnvironment = 'production'
+  ): Promise<IRtcProviderConfig> {
+    const config = await this.getOrCreateConfig(environment);
+    const updates: Record<string, any> = {};
+
+    // Note: Health check NEVER modifies activeProvider, agoraEnabled, or yaroRtcEnabled.
+    if (target === 'AGORA' || target === 'ALL') {
+      updates['health.agora'] = await this.checkAgoraHealth();
+    }
+    if (target === 'YARO_RTC' || target === 'ALL') {
+      updates['health.yaroRtc'] = await this.checkYaroRtcHealth();
+    }
+
+    const updated = await RtcProviderConfig.findOneAndUpdate(
+      { _id: config._id },
+      { $set: updates },
+      { new: true }
+    );
+    return updated || config;
+  }
+
+  static async switchProvider(params: {
+    environment?: RtcEnvironment;
+    targetProvider?: RtcProviderType;
+    agoraEnabled?: boolean;
+    yaroRtcEnabled?: boolean;
+    adminId: string;
+    reason: string;
+    ipAddress?: string;
+    userAgent?: string;
+    device?: string;
+  }): Promise<{ config: IRtcProviderConfig; previousProvider: RtcProviderType; newProvider: RtcProviderType }> {
+    const environment = params.environment || 'production';
+
+    // Explicit mutual exclusion rejection if caller tries to turn BOTH ON
+    if (params.agoraEnabled === true && params.yaroRtcEnabled === true) {
+      throw new RtcMutualExclusionError(
+        'Cannot activate both AGORA and YARO_RTC simultaneously. Only one provider may be active at a time.'
+      );
+    }
+
+    let nextProvider: RtcProviderType;
+    if (params.targetProvider) {
+      if (!['AGORA', 'YARO_RTC', 'NONE'].includes(params.targetProvider)) {
+        throw new Error(`Invalid targetProvider: ${params.targetProvider}`);
+      }
+      nextProvider = params.targetProvider;
+    } else if (params.agoraEnabled === true) {
+      nextProvider = 'AGORA';
+    } else if (params.yaroRtcEnabled === true) {
+      nextProvider = 'YARO_RTC';
+    } else {
+      nextProvider = 'NONE';
+    }
+
+    return withEnvironmentLock(environment, async () => {
+      const current = await this.getOrCreateConfig(environment);
+      const previousProvider = current.activeProvider;
+
+      // Validate configuration before enabling a provider
+      if (nextProvider === 'AGORA') {
+        const agoraHealth = await this.checkAgoraHealth();
+        if (!agoraHealth.appIdConfigured) {
+          throw new Error('Cannot activate Agora RTC: Agora App ID is not configured.');
+        }
+      }
+
+      const nextAgoraEnabled = nextProvider === 'AGORA';
+      const nextYaroEnabled = nextProvider === 'YARO_RTC';
+      const adminObjId = Types.ObjectId.isValid(params.adminId) ? new Types.ObjectId(params.adminId) : null;
+
+      const updated = await RtcProviderConfig.findOneAndUpdate(
+        { _id: current._id, version: current.version },
+        {
+          $set: {
+            activeProvider: nextProvider,
+            agoraEnabled: nextAgoraEnabled,
+            yaroRtcEnabled: nextYaroEnabled,
+            'serviceScopes.voiceCalls': nextProvider,
+            'serviceScopes.videoCalls': nextProvider,
+            'serviceScopes.voiceRooms': nextProvider,
+            'serviceScopes.liveStreaming': nextProvider === 'YARO_RTC' ? 'NONE' : nextProvider,
+            lastSwitchedAt: new Date(),
+            lastSwitchedBy: adminObjId,
+            lastSwitchReason: params.reason || 'Admin provider switch',
+          },
+          $inc: { version: 1 },
+        },
+        { new: true, runValidators: true }
+      );
+
+      if (!updated) {
+        throw new RtcProviderConflictError('Concurrent provider modification detected. Please retry.');
+      }
+
+      if (adminObjId) {
+        await AuditLog.create({
+          adminId: adminObjId,
+          action: 'RTC_PROVIDER_SWITCH',
+          target: `rtc_provider:${environment}`,
+          ipAddress: params.ipAddress || '127.0.0.1',
+          userAgent: params.userAgent || '',
+          device: params.device || '',
+          oldValue: {
+            activeProvider: previousProvider,
+            agoraEnabled: current.agoraEnabled,
+            yaroRtcEnabled: current.yaroRtcEnabled,
+          },
+          newValue: {
+            activeProvider: updated.activeProvider,
+            agoraEnabled: updated.agoraEnabled,
+            yaroRtcEnabled: updated.yaroRtcEnabled,
+          },
+          reason: params.reason || 'Admin provider switch',
+          details: `Switched RTC provider (${environment}) from ${previousProvider} to ${nextProvider}`,
+        });
+      }
+
+      return { config: updated, previousProvider, newProvider: nextProvider };
+    });
+  }
+
+  static async updateServiceScope(params: {
+    environment?: RtcEnvironment;
+    scope: RtcServiceScope;
+    provider: RtcProviderType;
+    perServiceEnabled?: boolean;
+    adminId: string;
+    reason: string;
+    ipAddress?: string;
+    userAgent?: string;
+    device?: string;
+  }): Promise<IRtcProviderConfig> {
+    const environment = params.environment || 'production';
+    const validScopes: RtcServiceScope[] = ['voiceCalls', 'videoCalls', 'voiceRooms', 'liveStreaming'];
+    if (!validScopes.includes(params.scope)) {
+      throw new Error(`Invalid service scope: ${params.scope}`);
+    }
+    if (!['AGORA', 'YARO_RTC', 'NONE'].includes(params.provider)) {
+      throw new Error(`Invalid provider: ${params.provider}`);
+    }
+
+    return withEnvironmentLock(environment, async () => {
+      const current = await this.getOrCreateConfig(environment);
+      const previousScopeProvider = current.serviceScopes?.[params.scope] || current.activeProvider;
+      const adminObjId = Types.ObjectId.isValid(params.adminId) ? new Types.ObjectId(params.adminId) : null;
+
+      const updated = await RtcProviderConfig.findOneAndUpdate(
+        { _id: current._id, version: current.version },
+        {
+          $set: {
+            ...(typeof params.perServiceEnabled === 'boolean' ? { perServiceEnabled: params.perServiceEnabled } : {}),
+            [`serviceScopes.${params.scope}`]: params.provider,
+            lastSwitchedAt: new Date(),
+            lastSwitchedBy: adminObjId,
+            lastSwitchReason: params.reason || `Updated ${params.scope} scope`,
+          },
+          $inc: { version: 1 },
+        },
+        { new: true, runValidators: true }
+      );
+
+      if (!updated) {
+        throw new RtcProviderConflictError('Concurrent provider modification detected. Please retry.');
+      }
+
+      if (adminObjId) {
+        await AuditLog.create({
+          adminId: adminObjId,
+          action: 'RTC_SCOPE_SWITCH',
+          target: `rtc_scope:${environment}:${params.scope}`,
+          ipAddress: params.ipAddress || '127.0.0.1',
+          userAgent: params.userAgent || '',
+          device: params.device || '',
+          oldValue: { scope: params.scope, provider: previousScopeProvider },
+          newValue: { scope: params.scope, provider: params.provider },
+          reason: params.reason || `Updated ${params.scope} scope`,
+          details: `Updated RTC scope ${params.scope} from ${previousScopeProvider} to ${params.provider}`,
+        });
+      }
+
+      return updated;
+    });
+  }
+}

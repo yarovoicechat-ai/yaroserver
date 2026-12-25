@@ -6,6 +6,7 @@ import { AgoraProject, IAgoraProject } from '../../models/agoraProject.model';
 import { ActiveAgoraConfiguration } from '../../models/agoraConfig.model';
 import { decryptAgoraSecret } from './agoraSecurity';
 import { AgoraProjectService } from './agoraProject.service';
+import { RtcProviderService } from '../rtcProvider.service';
 
 export interface GeneratedCallTokens {
   appId: string;
@@ -82,8 +83,13 @@ export class AgoraTokenService {
     callerAgoraUid: number,
     hostAgoraUid: number,
     maxMinutes = 10,
-    preferredProjectIdOrAppId?: string
+    preferredProjectIdOrAppId?: string,
+    existingSessionProvider?: 'AGORA' | 'YARO_RTC' | null
   ): Promise<GeneratedCallTokens> {
+    await RtcProviderService.resolveProviderForSession(
+      'voiceCalls',
+      existingSessionProvider || (preferredProjectIdOrAppId ? 'AGORA' : null)
+    );
     const { project, certificate, configVersion } = await this.resolveProject(preferredProjectIdOrAppId);
 
     // AccessToken2 accepts a duration, independent of the account balance.
@@ -128,8 +134,13 @@ export class AgoraTokenService {
     roomId: string,
     agoraUid: number,
     isPublisher = true,
-    preferredProjectIdOrAppId?: string
+    preferredProjectIdOrAppId?: string,
+    existingSessionProvider?: 'AGORA' | 'YARO_RTC' | null
   ): Promise<GeneratedRoomToken> {
+    await RtcProviderService.resolveProviderForSession(
+      'voiceRooms',
+      existingSessionProvider || (preferredProjectIdOrAppId ? 'AGORA' : null)
+    );
     const { project, certificate, configVersion } = await this.resolveProject(preferredProjectIdOrAppId);
 
     const channelName = `voiceroom_${roomId}`;
