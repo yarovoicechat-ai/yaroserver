@@ -5,7 +5,7 @@ export type RtcEnvironment = 'production' | 'staging';
 export type RtcServiceScope = 'voiceCalls' | 'videoCalls' | 'voiceRooms' | 'liveStreaming';
 
 export interface IAgoraHealthSnapshot {
-  status: 'HEALTHY' | 'DEGRADED' | 'UNCONFIGURED' | 'UNKNOWN';
+  status: 'CONFIGURED' | 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY' | 'UNCONFIGURED';
   connectionStatus: string;
   appIdConfigured: boolean;
   appIdPreview?: string;
@@ -16,7 +16,7 @@ export interface IAgoraHealthSnapshot {
 }
 
 export interface IYaroRtcHealthSnapshot {
-  status: 'HEALTHY' | 'DEGRADED' | 'UNCONFIGURED' | 'UNREACHABLE' | 'UNKNOWN';
+  status: 'CONFIGURED' | 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY' | 'UNCONFIGURED';
   signalingStatus: string;
   sfuStatus: string;
   mediaStatus: string;
@@ -87,21 +87,21 @@ const RtcProviderConfigSchema = new Schema<IRtcProviderConfig>(
     },
     health: {
       agora: {
-        status: { type: String, enum: ['HEALTHY', 'DEGRADED', 'UNCONFIGURED', 'UNKNOWN'], default: 'UNKNOWN' },
-        connectionStatus: { type: String, default: 'Unknown' },
+        status: { type: String, enum: ['CONFIGURED', 'HEALTHY', 'DEGRADED', 'UNHEALTHY', 'UNCONFIGURED'], default: 'CONFIGURED' },
+        connectionStatus: { type: String, default: 'Not Checked' },
         appIdConfigured: { type: Boolean, default: false },
         appIdPreview: { type: String, default: '' },
-        tokenServiceStatus: { type: String, default: 'Unknown' },
+        tokenServiceStatus: { type: String, default: 'Not Checked' },
         lastCheckedAt: { type: Date, default: null },
         latencyMs: { type: Number, default: 0 },
         message: { type: String, default: '' },
       },
       yaroRtc: {
-        status: { type: String, enum: ['HEALTHY', 'DEGRADED', 'UNCONFIGURED', 'UNREACHABLE', 'UNKNOWN'], default: 'UNKNOWN' },
-        signalingStatus: { type: String, default: 'Unknown' },
-        sfuStatus: { type: String, default: 'Unknown' },
-        mediaStatus: { type: String, default: 'Unknown' },
-        turnStatus: { type: String, default: 'Unknown' },
+        status: { type: String, enum: ['CONFIGURED', 'HEALTHY', 'DEGRADED', 'UNHEALTHY', 'UNCONFIGURED'], default: 'UNCONFIGURED' },
+        signalingStatus: { type: String, default: 'Not Configured' },
+        sfuStatus: { type: String, default: 'Not Configured' },
+        mediaStatus: { type: String, default: 'Not Configured' },
+        turnStatus: { type: String, default: 'Not Configured' },
         lastCheckedAt: { type: Date, default: null },
         latencyMs: { type: Number, default: 0 },
         message: { type: String, default: '' },

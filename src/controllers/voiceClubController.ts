@@ -962,23 +962,38 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
       agoraUid = Math.abs(parseInt(userId.slice(-8), 16)) || (Math.floor(Math.random() * 10000000) + 1000);
     }
 
-    const { AgoraTokenService } = await import('../services/agora/agoraToken.service');
-    const roomTokenData = await AgoraTokenService.generateRoomToken(resolvedChannelId, agoraUid, isPublisher);
+    const { RtcSessionService } = await import('../services/yaroRtcSession.service');
+    const existingProvider = (roomDocument as any).rtcProvider || null;
+    const rtcCredentials = await RtcSessionService.issueRoomCredentials({
+      roomId: resolvedChannelId,
+      channelName: `voiceroom_${resolvedChannelId}`,
+      userId,
+      agoraUid,
+      isPublisher,
+      existingSessionProvider: existingProvider,
+    });
+
+    if (!existingProvider) {
+      await Room.updateOne(
+        { _id: roomDocument._id, rtcProvider: { $exists: false } },
+        { $set: { rtcProvider: rtcCredentials.provider } }
+      ).catch(() => {});
+    }
 
     return res.status(200).json({
       success: true,
       data: {
-        appId: roomTokenData.appId,
-        channelName: roomTokenData.channelName,
-        agoraUid: roomTokenData.agoraUid,
-        token: roomTokenData.token,
+        ...rtcCredentials,
         isPublisher,
-        projectId: roomTokenData.projectId,
-        configVersion: roomTokenData.configVersion,
       },
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    const statusCode = Number(error?.statusCode) || 500;
+    return res.status(statusCode).json({
+      success: false,
+      code: error?.code || undefined,
+      message: error.message,
+    });
   }
 };
 

@@ -6,7 +6,7 @@ import { AgoraProject, IAgoraProject } from '../../models/agoraProject.model';
 import { ActiveAgoraConfiguration } from '../../models/agoraConfig.model';
 import { decryptAgoraSecret } from './agoraSecurity';
 import { AgoraProjectService } from './agoraProject.service';
-import { RtcProviderService } from '../rtcProvider.service';
+import { RtcProviderMismatchError, RtcProviderService } from '../rtcProvider.service';
 
 export interface GeneratedCallTokens {
   appId: string;
@@ -86,10 +86,15 @@ export class AgoraTokenService {
     preferredProjectIdOrAppId?: string,
     existingSessionProvider?: 'AGORA' | 'YARO_RTC' | null
   ): Promise<GeneratedCallTokens> {
-    await RtcProviderService.resolveProviderForSession(
+    const resolvedProvider = await RtcProviderService.resolveProviderForSession(
       'voiceCalls',
       existingSessionProvider || (preferredProjectIdOrAppId ? 'AGORA' : null)
     );
+    if (resolvedProvider !== 'AGORA') {
+      throw new RtcProviderMismatchError(
+        `Active RTC provider is ${resolvedProvider}. Agora token issuance is disabled for new sessions.`
+      );
+    }
     const { project, certificate, configVersion } = await this.resolveProject(preferredProjectIdOrAppId);
 
     // AccessToken2 accepts a duration, independent of the account balance.
@@ -137,10 +142,15 @@ export class AgoraTokenService {
     preferredProjectIdOrAppId?: string,
     existingSessionProvider?: 'AGORA' | 'YARO_RTC' | null
   ): Promise<GeneratedRoomToken> {
-    await RtcProviderService.resolveProviderForSession(
+    const resolvedProvider = await RtcProviderService.resolveProviderForSession(
       'voiceRooms',
       existingSessionProvider || (preferredProjectIdOrAppId ? 'AGORA' : null)
     );
+    if (resolvedProvider !== 'AGORA') {
+      throw new RtcProviderMismatchError(
+        `Active RTC provider is ${resolvedProvider}. Agora token issuance is disabled for new sessions.`
+      );
+    }
     const { project, certificate, configVersion } = await this.resolveProject(preferredProjectIdOrAppId);
 
     const channelName = `voiceroom_${roomId}`;

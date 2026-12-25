@@ -339,6 +339,8 @@ app.use("/api/agora", agoraManagementRoutes);
 import rtcProviderRoutes from "./routes/rtcProviderRoutes";
 app.use("/api/management/rtc", rtcProviderRoutes);
 app.use("/api/admin/rtc", rtcProviderRoutes);
+import rtcSessionRoutes from "./routes/rtcSessionRoutes";
+app.use("/api/rtc", rtcSessionRoutes);
 import { globalSearch } from "./controllers/searchController";
 import { getSystemHealth } from "./controllers/monitoringController";
 import { getActivityFeed } from "./controllers/activityFeedController";

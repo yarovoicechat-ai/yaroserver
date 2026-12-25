@@ -8,6 +8,7 @@ import {
   checkPermission,
 } from "../middlewares/authorize.middleware";
 import { AgoraTokenService } from "../services/agora/agoraToken.service";
+import { RtcSessionService } from "../services/yaroRtcSession.service";
 import { GiftTransaction, Gift } from "../gift/gift.model";
 import { GiftService } from "../gift/gift.service";
 import { User } from '../models/user.model';
@@ -75,6 +76,7 @@ async function expire() {
   );
 }
 async function credentials(room: any, userId: unknown) {
+  await RtcSessionService.assertLiveStreamingProvider(room.rtcProvider || 'AGORA');
   const { project, certificate } = await AgoraTokenService.resolveProject(
     room.projectId
   );
@@ -490,6 +492,7 @@ router.post(
         },
       }
     );
+    const liveProvider = await RtcSessionService.assertLiveStreamingProvider(null);
     const { project, certificate } = await AgoraTokenService.resolveProject();
     if (!certificate)
       return res
@@ -525,6 +528,7 @@ router.post(
       isPrivate,
       pin: isPrivate ? pin : "",
       projectId: String(project._id),
+      rtcProvider: liveProvider,
       hostUid: uid(req.user!.id),
     });
     await room.populate("host", "name image avatar gender userId level country equippedSvipId");

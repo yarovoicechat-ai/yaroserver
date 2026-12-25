@@ -14,6 +14,7 @@ const schema = new Schema(
     isPrivate: { type: Boolean, default: false },
     pin: { type: String, default: "" },
     projectId: { type: String, required: true },
+    rtcProvider: { type: String, enum: ['AGORA', 'YARO_RTC'], default: 'AGORA' },
     hostUid: { type: Number, required: true },
     heartbeatAt: { type: Date, default: Date.now },
     endedAt: Date,

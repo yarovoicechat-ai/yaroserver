@@ -1,5 +1,7 @@
 import net from 'net';
 import { Types } from 'mongoose';
+import agoraToken from 'agora-token';
+const { RtcTokenBuilder, RtcRole } = agoraToken;
 import {
   IRtcProviderConfig,
   RtcEnvironment,
@@ -17,6 +19,15 @@ export class RtcProviderDisabledError extends Error {
   constructor(message = 'All RTC providers are currently disabled for maintenance. New sessions cannot be started.') {
     super(message);
     this.name = 'RtcProviderDisabledError';
+  }
+}
+
+export class RtcProviderMismatchError extends Error {
+  statusCode = 409;
+  code = 'RTC_PROVIDER_MISMATCH';
+  constructor(message: string) {
+    super(message);
+    this.name = 'RtcProviderMismatchError';
   }
 }
 
@@ -179,14 +190,37 @@ export class RtcProviderService {
     }
 
     if (appIdConfigured && hasCert) {
-      tokenServiceStatus = 'Operational';
+      try {
+        const certToUse = project?.appCertificateEncrypted
+          ? decryptAgoraSecret(project.appCertificateEncrypted)
+          : String(process.env.AGORA_APP_CERTIFICATE || '');
+        const sampleToken = RtcTokenBuilder.buildTokenWithUid(
+          appId,
+          certToUse,
+          'health_check_probe',
+          10001,
+          RtcRole.PUBLISHER,
+          60,
+          60
+        );
+        tokenServiceStatus = sampleToken ? 'Operational' : 'Token Generation Failed';
+      } catch {
+        tokenServiceStatus = 'Token Generation Failed';
+      }
     } else if (appIdConfigured) {
       tokenServiceStatus = 'App ID Only (No Certificate)';
     }
 
-    const status = appIdConfigured && hasCert ? 'HEALTHY' : appIdConfigured ? 'DEGRADED' : 'UNCONFIGURED';
+    const status = !appIdConfigured
+      ? 'UNCONFIGURED'
+      : tokenServiceStatus === 'Operational'
+        ? 'HEALTHY'
+        : tokenServiceStatus === 'Token Generation Failed'
+          ? 'UNHEALTHY'
+          : 'DEGRADED';
+
     return {
-      status: status as 'HEALTHY' | 'DEGRADED' | 'UNCONFIGURED',
+      status: status as 'CONFIGURED' | 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY' | 'UNCONFIGURED',
       connectionStatus: appIdConfigured ? 'Configured' : 'Missing App ID',
       appIdConfigured,
       appIdPreview: appIdConfigured ? `${appId.slice(0, 6)}...${appId.slice(-4)}` : '',
@@ -198,7 +232,9 @@ export class RtcProviderService {
           ? 'Agora App ID and token signing certificate verified.'
           : status === 'DEGRADED'
             ? 'Agora App ID present, but signing certificate is missing.'
-            : 'No Agora App ID configured.',
+            : status === 'UNHEALTHY'
+              ? 'Agora token builder failed during health verification.'
+              : 'No Agora App ID configured.',
     };
   }
 
@@ -226,10 +262,10 @@ export class RtcProviderService {
         ? 'HEALTHY'
         : anyOk
           ? 'DEGRADED'
-          : 'UNREACHABLE';
+          : 'UNHEALTHY';
 
     return {
-      status: status as 'HEALTHY' | 'DEGRADED' | 'UNCONFIGURED' | 'UNREACHABLE',
+      status: status as 'CONFIGURED' | 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY' | 'UNCONFIGURED',
       signalingStatus: sig.status,
       sfuStatus: sfu.status,
       mediaStatus: media.status,
@@ -240,7 +276,9 @@ export class RtcProviderService {
         ? 'Yaro RTC (mediasoup) server URLs are not configured in environment.'
         : allOk
           ? 'All Yaro RTC (Signaling, SFU, Media, TURN) services are reachable.'
-          : 'One or more Yaro RTC services are unreachable or not configured.',
+          : anyOk
+            ? 'Some Yaro RTC services are unreachable or not configured.'
+            : 'All configured Yaro RTC services are unreachable.',
     };
   }
 
@@ -302,69 +340,77 @@ export class RtcProviderService {
     }
 
     return withEnvironmentLock(environment, async () => {
-      const current = await this.getOrCreateConfig(environment);
-      const previousProvider = current.activeProvider;
+      // Distributed optimistic-concurrency retry loop for multi-instance Node.js deployments
+      const MAX_RETRIES = 6;
+      for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+        const current = await this.getOrCreateConfig(environment);
+        const previousProvider = current.activeProvider;
 
-      // Validate configuration before enabling a provider
-      if (nextProvider === 'AGORA') {
-        const agoraHealth = await this.checkAgoraHealth();
-        if (!agoraHealth.appIdConfigured) {
-          throw new Error('Cannot activate Agora RTC: Agora App ID is not configured.');
+        // Validate configuration before enabling a provider
+        if (nextProvider === 'AGORA') {
+          const agoraHealth = await this.checkAgoraHealth();
+          if (!agoraHealth.appIdConfigured) {
+            throw new Error('Cannot activate Agora RTC: Agora App ID is not configured.');
+          }
+        }
+
+        const nextAgoraEnabled = nextProvider === 'AGORA';
+        const nextYaroEnabled = nextProvider === 'YARO_RTC';
+        const adminObjId = Types.ObjectId.isValid(params.adminId) ? new Types.ObjectId(params.adminId) : null;
+
+        const updated = await RtcProviderConfig.findOneAndUpdate(
+          { _id: current._id, version: current.version },
+          {
+            $set: {
+              activeProvider: nextProvider,
+              agoraEnabled: nextAgoraEnabled,
+              yaroRtcEnabled: nextYaroEnabled,
+              'serviceScopes.voiceCalls': nextProvider,
+              'serviceScopes.videoCalls': nextProvider,
+              'serviceScopes.voiceRooms': nextProvider,
+              'serviceScopes.liveStreaming': nextProvider === 'YARO_RTC' ? 'NONE' : nextProvider,
+              lastSwitchedAt: new Date(),
+              lastSwitchedBy: adminObjId,
+              lastSwitchReason: params.reason || 'Admin provider switch',
+            },
+            $inc: { version: 1 },
+          },
+          { new: true, runValidators: true }
+        );
+
+        if (updated) {
+          if (adminObjId) {
+            await AuditLog.create({
+              adminId: adminObjId,
+              action: 'RTC_PROVIDER_SWITCH',
+              target: `rtc_provider:${environment}`,
+              ipAddress: params.ipAddress || '127.0.0.1',
+              userAgent: params.userAgent || '',
+              device: params.device || '',
+              oldValue: {
+                activeProvider: previousProvider,
+                agoraEnabled: current.agoraEnabled,
+                yaroRtcEnabled: current.yaroRtcEnabled,
+              },
+              newValue: {
+                activeProvider: updated.activeProvider,
+                agoraEnabled: updated.agoraEnabled,
+                yaroRtcEnabled: updated.yaroRtcEnabled,
+              },
+              reason: params.reason || 'Admin provider switch',
+              details: `Switched RTC provider (${environment}) from ${previousProvider} to ${nextProvider}`,
+            });
+          }
+
+          return { config: updated, previousProvider, newProvider: nextProvider };
+        }
+
+        if (attempt < MAX_RETRIES) {
+          await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 30)));
         }
       }
 
-      const nextAgoraEnabled = nextProvider === 'AGORA';
-      const nextYaroEnabled = nextProvider === 'YARO_RTC';
-      const adminObjId = Types.ObjectId.isValid(params.adminId) ? new Types.ObjectId(params.adminId) : null;
-
-      const updated = await RtcProviderConfig.findOneAndUpdate(
-        { _id: current._id, version: current.version },
-        {
-          $set: {
-            activeProvider: nextProvider,
-            agoraEnabled: nextAgoraEnabled,
-            yaroRtcEnabled: nextYaroEnabled,
-            'serviceScopes.voiceCalls': nextProvider,
-            'serviceScopes.videoCalls': nextProvider,
-            'serviceScopes.voiceRooms': nextProvider,
-            'serviceScopes.liveStreaming': nextProvider === 'YARO_RTC' ? 'NONE' : nextProvider,
-            lastSwitchedAt: new Date(),
-            lastSwitchedBy: adminObjId,
-            lastSwitchReason: params.reason || 'Admin provider switch',
-          },
-          $inc: { version: 1 },
-        },
-        { new: true, runValidators: true }
-      );
-
-      if (!updated) {
-        throw new RtcProviderConflictError('Concurrent provider modification detected. Please retry.');
-      }
-
-      if (adminObjId) {
-        await AuditLog.create({
-          adminId: adminObjId,
-          action: 'RTC_PROVIDER_SWITCH',
-          target: `rtc_provider:${environment}`,
-          ipAddress: params.ipAddress || '127.0.0.1',
-          userAgent: params.userAgent || '',
-          device: params.device || '',
-          oldValue: {
-            activeProvider: previousProvider,
-            agoraEnabled: current.agoraEnabled,
-            yaroRtcEnabled: current.yaroRtcEnabled,
-          },
-          newValue: {
-            activeProvider: updated.activeProvider,
-            agoraEnabled: updated.agoraEnabled,
-            yaroRtcEnabled: updated.yaroRtcEnabled,
-          },
-          reason: params.reason || 'Admin provider switch',
-          details: `Switched RTC provider (${environment}) from ${previousProvider} to ${nextProvider}`,
-        });
-      }
-
-      return { config: updated, previousProvider, newProvider: nextProvider };
+      throw new RtcProviderConflictError('Concurrent provider modification detected across instances. Please retry.');
     });
   }
 

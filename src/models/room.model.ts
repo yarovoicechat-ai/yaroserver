@@ -7,6 +7,7 @@ export interface IRoom extends Document {
     isLocked: boolean;
     category: string;
     roomType?: 'chat' | 'music' | 'dating' | 'gaming' | 'chill' | 'pk' | 'video';
+    rtcProvider?: 'AGORA' | 'YARO_RTC';
     tags: string[];
     members: mongoose.Types.ObjectId[];
     coverImage?: string;
@@ -56,6 +57,7 @@ const RoomSchema = new Schema<IRoom>({
     ownerId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     isLocked: { type: Boolean, default: false },
     category: { type: String, default: 'General' },
+    rtcProvider: { type: String, enum: ['AGORA', 'YARO_RTC'], default: undefined },
     roomType: {
         type: String,
         enum: ['chat', 'music', 'dating', 'gaming', 'chill', 'pk', 'video'],
