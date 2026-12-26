@@ -23,6 +23,8 @@ export interface ISystemConfig extends Document {
   isOfflineCoinEnabled: boolean;
   storeCategories: string[];
   maintenanceMode: boolean;
+  maintenanceMessage?: string;
+  maintenanceResumeAt?: string | null;
   metadata?: Record<string, any>;
   defaultSeatMicImage?: string;
   defaultSeatLockImage?: string;
@@ -103,6 +105,11 @@ const SystemConfigSchema = new Schema<ISystemConfig>(
       ],
     },
     maintenanceMode: { type: Boolean, default: false },
+    maintenanceMessage: {
+      type: String,
+      default: 'Yaro is currently undergoing scheduled maintenance. We will be back shortly!',
+    },
+    maintenanceResumeAt: { type: String, default: null },
     defaultSeatMicImage: { type: String, default: '' },
     defaultSeatLockImage: { type: String, default: '' },
     defaultRoomThemeImage: { type: String, default: '' },

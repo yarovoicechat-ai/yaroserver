@@ -35,6 +35,10 @@ export const getPublicAppConfig = async (_req: Request, res: Response) => {
       isBecomeAgencyEnabled: config?.isBecomeAgencyEnabled ?? true,
       isOfflineCoinEnabled: config?.isOfflineCoinEnabled ?? true,
       maintenanceMode: config?.maintenanceMode ?? false,
+      maintenanceMessage:
+        config?.maintenanceMessage ||
+        'Yaro is currently undergoing scheduled maintenance. We will be back shortly!',
+      maintenanceResumeAt: config?.maintenanceResumeAt || null,
       storeCategories: config?.storeCategories || [],
       defaultSeatMicImage: config?.defaultSeatMicImage || '',
       defaultSeatLockImage: config?.defaultSeatLockImage || '',
@@ -64,7 +68,8 @@ export const updateAppConfig = async (req: Request, res: Response) => {
     const {
       isFamilyEnabled, isCpEnabled, relationshipSettings, isInviteEarnEnabled, isDailyTaskEnabled,
       isChangeAgencyEnabled, isBecomeAgencyEnabled, isOfflineCoinEnabled,
-      maintenanceMode, metadata, feature, enabled,
+      maintenanceMode, maintenanceMessage, maintenanceResumeAt,
+      metadata, feature, enabled,
       defaultSeatMicImage, defaultSeatLockImage, defaultRoomThemeImage,
       eventVolunteerThumbImage, eventVolunteerHeroBgImage, eventVolunteerBasicTaskBgImage,
       seatMicOptions, seatLockOptions, roomThemeOptions,
@@ -110,6 +115,10 @@ export const updateAppConfig = async (req: Request, res: Response) => {
     if (isBecomeAgencyEnabled !== undefined) update.isBecomeAgencyEnabled = Boolean(isBecomeAgencyEnabled);
     if (isOfflineCoinEnabled !== undefined) update.isOfflineCoinEnabled = Boolean(isOfflineCoinEnabled);
     if (maintenanceMode !== undefined) update.maintenanceMode = Boolean(maintenanceMode);
+    if (maintenanceMessage !== undefined) update.maintenanceMessage = String(maintenanceMessage || '').trim();
+    if (maintenanceResumeAt !== undefined) {
+      update.maintenanceResumeAt = maintenanceResumeAt ? String(maintenanceResumeAt).trim() : null;
+    }
     if (defaultSeatMicImage !== undefined) update.defaultSeatMicImage = String(defaultSeatMicImage);
     if (defaultSeatLockImage !== undefined) update.defaultSeatLockImage = String(defaultSeatLockImage);
     if (defaultRoomThemeImage !== undefined) update.defaultRoomThemeImage = String(defaultRoomThemeImage);
