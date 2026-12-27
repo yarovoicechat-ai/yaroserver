@@ -62,7 +62,7 @@ test('call and room tokens use bounded duration even with enormous balances', as
  const calls=[];
  const {AgoraTokenService}=load('../services/agora/agoraToken.service.ts', {
  'agora-token': {RtcRole:{PUBLISHER:1}, RtcTokenBuilder:{buildTokenWithUid:(...args)=>{calls.push(args);return require('agora-token').RtcTokenBuilder.buildTokenWithUid(...args);}}},
- mongoose:{Types:{}}, '../../models/agoraProject.model':{}, '../../models/agoraConfig.model':{}, './agoraSecurity':{}, './agoraProject.service':{}
+ mongoose:{Types:{}}, '../../models/agoraProject.model':{}, '../../models/agoraConfig.model':{}, './agoraSecurity':{}, './agoraProject.service':{}, '../rtcProvider.service': { RtcProviderService: { assertAgoraAllowed: async () => 'AGORA', resolveProviderForSession: async () => 'AGORA' } }
  });
  AgoraTokenService.resolveProject=async()=>({project:{appId:'a'.repeat(32),_id:'project'},certificate:'b'.repeat(32),configVersion:1});
  for(const minutes of [10,2e238,Infinity,NaN]) {

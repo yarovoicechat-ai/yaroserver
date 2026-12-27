@@ -97,6 +97,15 @@ Module._load = function (name, parent, isMain) {
           ? next()
           : res.status(403).json({ success: false }),
     };
+  if (name.endsWith("/services/yaroRtcSession.service"))
+    return {
+      RtcSessionService: {
+        assertLiveStreamingProvider: async () => "AGORA",
+      },
+      YaroRtcSessionService: {
+        assertLiveStreamingProvider: async () => "AGORA",
+      },
+    };
   if (name.endsWith("/services/agora/agoraToken.service"))
     return {
       AgoraTokenService: {
