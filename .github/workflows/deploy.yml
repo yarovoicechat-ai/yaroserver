@@ -51,6 +51,21 @@ jobs:
       - name: Live broadcast regression tests
         run: npm run test:live
 
+      - name: Package verified build artifact
+        run: |
+          printf '%s\n' "${{ github.sha }}" > dist/.build-commit
+          tar -czf yaro-dist.tgz dist
+
+      - name: Upload build artifact to Contabo
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          source: "yaro-dist.tgz"
+          target: "/tmp"
+
       - name: Deploy to Contabo
         uses: appleboy/ssh-action@v1.2.0
         with:
@@ -99,7 +114,10 @@ jobs:
             if ! git diff --quiet "$PREVIOUS_COMMIT" HEAD -- package.json package-lock.json; then
               npm ci --no-audit --no-fund
             fi
-            npm run build
+            rm -rf dist
+            tar -xzf /tmp/yaro-dist.tgz
+            test "$(cat dist/.build-commit)" = '${{ github.sha }}'
+            rm -f /tmp/yaro-dist.tgz
             node scripts/migrate-account-identity-indexes.cjs --apply
             pm2 reload yaro-backend --update-env
             sleep 5
