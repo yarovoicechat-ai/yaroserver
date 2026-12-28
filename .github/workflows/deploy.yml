@@ -13,6 +13,7 @@ on:
         default: readonly_validation
         options:
           - readonly_validation
+          - staged_activation
           - deploy
 
 concurrency:
@@ -38,6 +39,49 @@ jobs:
             set -eu
             cd /root/apps/Yaro/YaroServer
             echo "cmVxdWlyZSgiZG90ZW52IikuY29uZmlnKCk7CmNvbnN0IG0gPSByZXF1aXJlKCJtb25nb29zZSIpOwptLmNvbm5lY3QocHJvY2Vzcy5lbnYuTU9OR09EQl9VUkksIHsgc2VydmVyU2VsZWN0aW9uVGltZW91dE1TOiAxMDAwMCB9KS50aGVuKGFzeW5jICgpID0+IHsKICBjb25zdCBkYiA9IG0uY29ubmVjdGlvbi5kYjsKICBjb25zdCB1c2VycyA9IGF3YWl0IGRiLmNvbGxlY3Rpb24oInVzZXJzIikuZmluZCgKICAgIHsgdXNlcklkOiB7ICRpbjogWzEwMDIsICIxMDAyIiwgMTAwMDAwMDQyNywgIjEwMDAwMDA0MjciXSB9IH0sCiAgICB7IHByb2plY3Rpb246IHsgX2lkOiAxLCB1c2VySWQ6IDEsIHJvbGU6IDEsIGlzVGVzdEFjY291bnQ6IDEsIGlzQmxvY2tlZDogMSwgYXBwUm9sZTogMSB9IH0KICApLnRvQXJyYXkoKTsKICBjb25zdCByb29tcyA9IGF3YWl0IGRiLmNvbGxlY3Rpb24oInJvb21zIikuZmluZCgKICAgIHsgY2hhbm5lbE5hbWU6IHsgJGluOiBbIjEwMDIiLCAxMDAyXSB9IH0sCiAgICB7IHByb2plY3Rpb246IHsgX2lkOiAxLCBjaGFubmVsTmFtZTogMSwgb3duZXJJZDogMSwgcnRjUHJvdmlkZXI6IDEsIGlzQWN0aXZlOiAxIH0gfQogICkudG9BcnJheSgpOwogIGNvbnNvbGUubG9nKCJVU0VSUz0iICsgSlNPTi5zdHJpbmdpZnkodXNlcnMpKTsKICBjb25zb2xlLmxvZygiUk9PTVM9IiArIEpTT04uc3RyaW5naWZ5KHJvb21zKSk7CiAgYXdhaXQgbS5kaXNjb25uZWN0KCk7Cn0pOw==" | base64 -d | node
+
+  staged_activation:
+    name: Staged Astitva RTC Pilot Configuration
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'staged_activation'
+
+    steps:
+      - name: Preflight, Atomic .env Update & Reload yaro-backend
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          script_stop: true
+          script: |
+            set -eu
+            cd /root/apps/Yaro/YaroServer
+            echo "cmVxdWlyZSgiZG90ZW52IikuY29uZmlnKCk7CmNvbnN0IG0gPSByZXF1aXJlKCJtb25nb29zZSIpOwpjb25zdCBoYXNTMlMgPSBCb29sZWFuKHByb2Nlc3MuZW52LkFTVElUVkFfUlRDX0FQSV9LRVkgfHwgcHJvY2Vzcy5lbnYuQVNUSVRWQV9SVENfQUNDRVNTX1RPS0VOKTsKY29uc3QgaGFzQXBwSWQgPSBCb29sZWFuKHByb2Nlc3MuZW52LllBUk9fUlRDX0FQUF9JRCk7CmNvbnNvbGUubG9nKCJQUkVGTElHSFRfRU5WIGhhc1MyUz0iICsgaGFzUzJTICsgIiBoYXNBcHBJZD0iICsgaGFzQXBwSWQpOwppZiAoIWhhc1MyUyB8fCAhaGFzQXBwSWQpIHByb2Nlc3MuZXhpdCgyKTsKbS5jb25uZWN0KHByb2Nlc3MuZW52Lk1PTkdPREJfVVJJLCB7IHNlcnZlclNlbGVjdGlvblRpbWVvdXRNUzogMTAwMDAgfSkudGhlbihhc3luYyAoKSA9PiB7CiAgY29uc3QgZGIgPSBtLmNvbm5lY3Rpb24uZGI7CiAgY29uc3Qgb2lkID0gKHMpID0+IG5ldyBtLlR5cGVzLk9iamVjdElkKHMpOwogIGNvbnN0IGhvc3QgPSBhd2FpdCBkYi5jb2xsZWN0aW9uKCJ1c2VycyIpLmZpbmRPbmUoeyBfaWQ6IG9pZCgiNmIwOWJiYmM3ZDRkMGEwYzJkODIxMzI2IikgfSwgeyBwcm9qZWN0aW9uOiB7IF9pZDogMSwgdXNlcklkOiAxLCBpc0Jsb2NrZWQ6IDEgfSB9KTsKICBjb25zdCBwYXJ0ID0gYXdhaXQgZGIuY29sbGVjdGlvbigidXNlcnMiKS5maW5kT25lKHsgX2lkOiBvaWQoIjZiMGIzNWZlN2Q0ZDBhMGMyZDhjZmJhOSIpIH0sIHsgcHJvamVjdGlvbjogeyBfaWQ6IDEsIHVzZXJJZDogMSwgaXNCbG9ja2VkOiAxIH0gfSk7CiAgY29uc3Qgcm9vbSA9IGF3YWl0IGRiLmNvbGxlY3Rpb24oInJvb21zIikuZmluZE9uZSh7IF9pZDogb2lkKCI2YjA5ZmZiYjdkNGQwYTBjMmQ4M2ZmOGQiKSB9LCB7IHByb2plY3Rpb246IHsgX2lkOiAxLCBjaGFubmVsTmFtZTogMSwgb3duZXJJZDogMSwgcnRjUHJvdmlkZXI6IDEsIGlzQWN0aXZlOiAxIH0gfSk7CiAgY29uc3Qgb2sgPSBCb29sZWFuKAogICAgaG9zdCAmJiBob3N0LnVzZXJJZCA9PT0gMTAwMiAmJiAhaG9zdC5pc0Jsb2NrZWQgJiYKICAgIHBhcnQgJiYgcGFydC51c2VySWQgPT09IDEwMDAwMDA0MjcgJiYgIXBhcnQuaXNCbG9ja2VkICYmCiAgICByb29tICYmIFN0cmluZyhyb29tLmNoYW5uZWxOYW1lKSA9PT0gIjEwMDIiICYmIHJvb20uaXNBY3RpdmUgJiYKICAgIFN0cmluZyhyb29tLm93bmVySWQpID09PSAiNmIwOWJiYmM3ZDRkMGEwYzJkODIxMzI2IgogICk7CiAgY29uc29sZS5sb2coIlBSRUZMSUdIVF9EQiBvaz0iICsgb2sgKyAiIGhvc3Q9IiArIEpTT04uc3RyaW5naWZ5KGhvc3QpICsgIiBwYXJ0PSIgKyBKU09OLnN0cmluZ2lmeShwYXJ0KSArICIgcm9vbT0iICsgSlNPTi5zdHJpbmdpZnkocm9vbSkpOwogIGF3YWl0IG0uZGlzY29ubmVjdCgpOwogIGlmICghb2spIHByb2Nlc3MuZXhpdCgzKTsKfSk7" | base64 -d | node
+            BACKUP_ENV=".env.bak.$(date +%Y%m%d-%H%M%S)"
+            cp .env "$BACKUP_ENV"
+            chmod 600 "$BACKUP_ENV"
+            rollback_env() {
+              trap - EXIT
+              cp "$BACKUP_ENV" .env
+              chmod 600 .env
+              pm2 reload yaro-backend --update-env || true
+              echo "STAGED_ACTIVATION_ROLLED_BACK=$BACKUP_ENV"
+              exit 1
+            }
+            trap rollback_env EXIT
+            grep -vE '^(ASTITVA_RTC_STAGED_ENABLED|ASTITVA_RTC_TEST_ROOM_IDS|ASTITVA_RTC_TEST_USER_IDS)=' .env > .env.tmp
+            printf '\nASTITVA_RTC_STAGED_ENABLED=true\nASTITVA_RTC_TEST_ROOM_IDS=1002\nASTITVA_RTC_TEST_USER_IDS=6b09bbbc7d4d0a0c2d821326,6b0b35fe7d4d0a0c2d8cfba9\n' >> .env.tmp
+            chmod 600 .env.tmp
+            mv .env.tmp .env
+            grep -E '^(ASTITVA_RTC_STAGED_ENABLED|ASTITVA_RTC_TEST_ROOM_IDS|ASTITVA_RTC_TEST_USER_IDS)=' .env
+            pm2 reload yaro-backend --update-env
+            sleep 5
+            pm2 jlist | node -e 'const ps=JSON.parse(require("fs").readFileSync(0,"utf8")); const b=ps.find(p=>p.name==="yaro-backend"); console.log("PM2_BACKEND=", b?.pm2_env?.status); if(b?.pm2_env?.status!=="online") process.exit(4);'
+            curl -sf http://127.0.0.1:3101/health
+            curl -sf https://api.yaroapp.in/health
+            trap - EXIT
+            echo "STAGED_ACTIVATION=OK backup=$BACKUP_ENV"
 
   deploy:
     name: Build, Test & Deploy YaroServer
