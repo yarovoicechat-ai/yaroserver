@@ -963,7 +963,8 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
     }
 
     const { RtcSessionService } = await import('../services/yaroRtcSession.service');
-    const existingProvider = (roomDocument as any).rtcProvider || null;
+    const isStagedPilot = process.env.ASTITVA_RTC_STAGED_ENABLED === 'true';
+    const existingProvider = isStagedPilot ? null : ((roomDocument as any).rtcProvider || null);
     const rtcCredentials = await RtcSessionService.issueRoomCredentials({
       roomId: resolvedChannelId,
       channelName: `voiceroom_${resolvedChannelId}`,
@@ -974,7 +975,7 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
       roomOwnerId: String(roomDocument.ownerId || ''),
     });
 
-    if (!existingProvider) {
+    if (!isStagedPilot && !existingProvider) {
       await Room.updateOne(
         { _id: roomDocument._id, rtcProvider: { $exists: false } },
         { $set: { rtcProvider: rtcCredentials.provider } }
