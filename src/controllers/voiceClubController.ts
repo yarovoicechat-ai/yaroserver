@@ -971,6 +971,7 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
       agoraUid,
       isPublisher,
       existingSessionProvider: existingProvider,
+      roomOwnerId: String(roomDocument.ownerId || ''),
     });
 
     if (!existingProvider) {

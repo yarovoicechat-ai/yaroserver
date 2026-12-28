@@ -290,6 +290,8 @@ export class YaroRtcSessionService {
     existingSessionProvider?: RtcProviderType | null;
     userId?: string;
     peerUserId?: string;
+    roomId?: string;
+    roomOwnerId?: string;
     orgId?: string;
     projectId?: string;
   }): Promise<RtcProviderType> {
@@ -297,10 +299,6 @@ export class YaroRtcSessionService {
       params.scope,
       params.existingSessionProvider
     );
-    if (params.existingSessionProvider) {
-      return baseProvider;
-    }
-
     const parseAllowlist = (raw?: string) =>
       String(raw || '')
         .split(',')
@@ -310,6 +308,20 @@ export class YaroRtcSessionService {
     const allowedOrgs = parseAllowlist(process.env.ASTITVA_RTC_ALLOWED_ORG_IDS);
     const allowedProjects = parseAllowlist(process.env.ASTITVA_RTC_ALLOWED_PROJECT_IDS);
     const allowedUsers = parseAllowlist(process.env.ASTITVA_RTC_TEST_USER_IDS);
+    const allowedRooms = parseAllowlist(process.env.ASTITVA_RTC_TEST_ROOM_IDS);
+
+    if (params.existingSessionProvider) {
+      if (
+        params.existingSessionProvider === 'YARO_RTC' &&
+        process.env.ASTITVA_RTC_STAGED_ENABLED === 'true' &&
+        allowedUsers.length > 0 &&
+        params.userId &&
+        !allowedUsers.includes(String(params.userId))
+      ) {
+        return 'AGORA';
+      }
+      return baseProvider;
+    }
 
     if (params.orgId && allowedOrgs.length > 0 && !allowedOrgs.includes(String(params.orgId))) {
       throw new YaroRtcAuthorizationError('Organization is not authorized for Astitva RTC');
@@ -321,12 +333,18 @@ export class YaroRtcSessionService {
     if (baseProvider === 'AGORA' && process.env.ASTITVA_RTC_STAGED_ENABLED === 'true') {
       const orgMatched = Boolean(params.orgId && allowedOrgs.includes(String(params.orgId)));
       const projectMatched = Boolean(params.projectId && allowedProjects.includes(String(params.projectId)));
+      const roomMatched = Boolean(params.roomId && allowedRooms.includes(String(params.roomId)));
       const userMatched = Boolean(
         params.userId &&
           allowedUsers.includes(String(params.userId)) &&
           (!params.peerUserId || allowedUsers.includes(String(params.peerUserId)))
       );
-      if (orgMatched || projectMatched || userMatched) {
+
+      // When both room and user allowlists are configured, require BOTH to match so
+      // neither ordinary customers in the test room nor test users in customer rooms hit Astitva.
+      if (allowedRooms.length > 0 && allowedUsers.length > 0) {
+        if (roomMatched && userMatched) return 'YARO_RTC';
+      } else if (orgMatched || projectMatched || roomMatched || userMatched) {
         return 'YARO_RTC';
       }
     }
@@ -383,11 +401,15 @@ export class RtcSessionService {
     isPublisher: boolean;
     existingSessionProvider?: RtcProviderType | null;
     preferredAgoraProjectId?: string;
+    roomOwnerId?: string;
   }) {
-    const provider = await RtcProviderService.resolveProviderForSession(
-      'voiceRooms',
-      params.existingSessionProvider
-    );
+    const provider = await YaroRtcSessionService.resolveStagedProvider({
+      scope: 'voiceRooms',
+      existingSessionProvider: params.existingSessionProvider,
+      userId: params.userId,
+      roomId: params.roomId,
+      roomOwnerId: params.roomOwnerId,
+    });
 
     if (provider === 'YARO_RTC') {
       return YaroRtcSessionService.issueCredentialsAsync({

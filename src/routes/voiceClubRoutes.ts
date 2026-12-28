@@ -69,6 +69,8 @@ router.post('/create-or-update', verifyToken, createOrUpdateMyVoiceRoom);
 router.post('/rooms/:id/close', verifyToken, closeVoiceRoom);
 router.get('/rooms/:id/agora-token', verifyToken, getVoiceRoomToken);
 router.post('/rooms/:id/agora-token', verifyToken, getVoiceRoomToken);
+router.get('/rooms/:id/rtc-token', verifyToken, getVoiceRoomToken);
+router.post('/rooms/:id/rtc-token', verifyToken, getVoiceRoomToken);
 router.get('/rooms/:id/pk', verifyToken, getCurrentRoomPK);
 router.get('/rooms/:id/pk/history', verifyToken, getRoomPKHistory);
 router.get('/rooms/:id/pk/opponents', verifyToken, getRoomPKOpponents);

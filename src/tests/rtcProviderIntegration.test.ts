@@ -575,4 +575,97 @@ test('16. Non-staged user/project preserves global AGORA fallback regression', a
   }
 });
 
+test('17. Staged Voice Room routes test host and test room participants to YARO_RTC consistently while global AGORA stays active', async () => {
+  setupIntegrationStore();
+  const { RtcSessionService } = require('../services/yaroRtcSession.service');
+  const prevFetch = globalThis.fetch;
+  process.env.ASTITVA_RTC_STAGED_ENABLED = 'true';
+  process.env.ASTITVA_RTC_TEST_USER_IDS = 'host_test_1,participant_2';
+  process.env.ASTITVA_RTC_TEST_ROOM_IDS = '100000026';
+  process.env.ASTITVA_RTC_API_KEY = 'ast_room_key_secret';
+  process.env.YARO_RTC_APP_ID = 'dd81e23cfc781e40a88a51e4e7c04644';
+  process.env.YARO_RTC_API_BASE_URL = 'https://api.rtc.astitvainnovation.in';
+
+  globalThis.fetch = (async (url: any, init: any) => {
+    const u = String(url);
+    if (u.endsWith('/v1/tokens/rtc')) {
+      const body = JSON.parse(String(init?.body || '{}'));
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ token: `ast_room_${body.uid}_${body.role}`, expiresAt: Math.floor(Date.now() / 1000) + 3600 }),
+      } as any;
+    }
+    if (u.endsWith('/v1/turn/credentials')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ iceServers: [{ urls: ['turn:turn.rtc.astitvainnovation.in:3478?transport=udp'] }] }),
+      } as any;
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  }) as any;
+
+  try {
+    // 1. Host opens test room -> resolves to YARO_RTC publisher
+    const hostCreds = await RtcSessionService.issueRoomCredentials({
+      roomId: '100000026',
+      channelName: 'voiceroom_100000026',
+      userId: 'host_test_1',
+      agoraUid: 1001,
+      isPublisher: true,
+      roomOwnerId: 'host_test_1',
+    });
+    assert.equal(hostCreds.provider, 'YARO_RTC');
+    assert.equal(hostCreds.token, 'ast_room_host_test_1_publisher');
+
+    // 2. Participant joins same room (with persisted existingSessionProvider='YARO_RTC') -> inherits YARO_RTC subscriber
+    const participantCreds = await RtcSessionService.issueRoomCredentials({
+      roomId: '100000026',
+      channelName: 'voiceroom_100000026',
+      userId: 'participant_2',
+      agoraUid: 1002,
+      isPublisher: false,
+      existingSessionProvider: hostCreds.provider,
+      roomOwnerId: 'host_test_1',
+    });
+    assert.equal(participantCreds.provider, 'YARO_RTC');
+    assert.equal(participantCreds.token, 'ast_room_participant_2_subscriber');
+
+    // 3. Non-test user even in test room -> stays on AGORA
+    const customerInTestRoom = await RtcSessionService.issueRoomCredentials({
+      roomId: '100000026',
+      channelName: 'voiceroom_100000026',
+      userId: 'customer_9',
+      agoraUid: 1009,
+      isPublisher: false,
+      existingSessionProvider: hostCreds.provider,
+      roomOwnerId: 'host_test_1',
+    });
+    assert.equal(customerInTestRoom.provider, 'AGORA');
+
+    // 4. Non-test user in non-test room -> falls back to AGORA
+    const regularRoomCreds = await RtcSessionService.issueRoomCredentials({
+      roomId: '999999999',
+      channelName: 'voiceroom_999999999',
+      userId: 'regular_user_9',
+      agoraUid: 1009,
+      isPublisher: true,
+      roomOwnerId: 'regular_user_9',
+    });
+    assert.equal(regularRoomCreds.provider, 'AGORA');
+    assert.ok(regularRoomCreds.token);
+
+    // 4. Live Streaming remains strictly on AGORA
+    const liveProvider = await RtcSessionService.assertLiveStreamingProvider(null);
+    assert.equal(liveProvider, 'AGORA');
+  } finally {
+    globalThis.fetch = prevFetch;
+    delete process.env.ASTITVA_RTC_STAGED_ENABLED;
+    delete process.env.ASTITVA_RTC_TEST_USER_IDS;
+    delete process.env.ASTITVA_RTC_TEST_ROOM_IDS;
+    delete process.env.ASTITVA_RTC_API_KEY;
+  }
+});
+
 
