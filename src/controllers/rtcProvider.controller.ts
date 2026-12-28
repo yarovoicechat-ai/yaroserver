@@ -45,8 +45,24 @@ export const getRtcProviderSettings = async (req: AuthRequest, res: Response) =>
         process.env.YARO_RTC_SIGNALING_URL ||
           process.env.MEDIASOUP_SIGNALING_URL ||
           process.env.YARO_RTC_SFU_URL ||
-          process.env.MEDIASOUP_SFU_URL
+          process.env.MEDIASOUP_SFU_URL ||
+          process.env.YARO_RTC_API_BASE_URL ||
+          process.env.ASTITVA_RTC_API_BASE_URL
       ),
+      stagedPilot: {
+        enabled: process.env.ASTITVA_RTC_STAGED_ENABLED === 'true',
+        provider: process.env.ASTITVA_RTC_STAGED_ENABLED === 'true' ? 'YARO_RTC' : 'AGORA',
+        testRoomIds: String(process.env.ASTITVA_RTC_TEST_ROOM_IDS || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        testUserCount: String(process.env.ASTITVA_RTC_TEST_USER_IDS || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean).length,
+        scope: 'voiceRooms',
+        liveStreamingProvider: 'AGORA',
+      },
       liveStreamingSupport: {
         AGORA: true,
         YARO_RTC: Boolean(process.env.YARO_RTC_LIVE_STREAMING_ENABLED === 'true'),

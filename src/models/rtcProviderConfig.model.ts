@@ -27,6 +27,11 @@ export interface IYaroRtcHealthSnapshot {
   sfuStatus: string;
   mediaStatus: string;
   turnStatus: string;
+  apiStatus?: string;
+  databaseStatus?: string;
+  redisStatus?: string;
+  tokenServiceStatus?: string;
+  transportTestStatus?: string;
   lastCheckedAt: Date | null;
   latencyMs?: number;
   message?: string;
@@ -114,6 +119,11 @@ const RtcProviderConfigSchema = new Schema<IRtcProviderConfig>(
         sfuStatus: { type: String, default: 'Not Configured' },
         mediaStatus: { type: String, default: 'Not Configured' },
         turnStatus: { type: String, default: 'Not Configured' },
+        apiStatus: { type: String, default: 'Not Checked' },
+        databaseStatus: { type: String, default: 'Not Checked' },
+        redisStatus: { type: String, default: 'Not Checked' },
+        tokenServiceStatus: { type: String, default: 'Not Checked' },
+        transportTestStatus: { type: String, default: 'Not Checked' },
         lastCheckedAt: { type: Date, default: null },
         latencyMs: { type: Number, default: 0 },
         message: { type: String, default: '' },

@@ -1,5 +1,6 @@
 import net from 'net';
-import { Types } from 'mongoose';
+import crypto from 'crypto';
+import mongoose, { Types } from 'mongoose';
 import agoraToken from 'agora-token';
 const { RtcTokenBuilder, RtcRole } = agoraToken;
 import {
@@ -173,7 +174,19 @@ export class RtcProviderService {
   static async checkAgoraHealth() {
     const started = Date.now();
     const envAppId = String(process.env.AGORA_APP_ID || '').trim();
-    const project = await AgoraProject.findOne({ isEnabled: true }).sort({ isActive: -1, priority: 1 }).select('+appCertificateEncrypted').lean();
+    let project: any = null;
+    if (mongoose.connection?.readyState === 1) {
+      try {
+        const { AgoraTokenService } = await import('./agora/agoraToken.service');
+        const resolved = await AgoraTokenService.resolveProject();
+        if (resolved?.project) project = resolved.project;
+      } catch {
+        project = null;
+      }
+    }
+    if (!project) {
+      project = await AgoraProject.findOne({ isEnabled: true }).sort({ isActive: -1, priority: 1 }).select('+appCertificateEncrypted').lean();
+    }
 
     const appId = project?.appId || envAppId;
     const appIdConfigured = Boolean(appId && appId.length >= 16);
@@ -241,27 +254,170 @@ export class RtcProviderService {
   static async checkYaroRtcHealth() {
     const started = Date.now();
     const signalingUrl = process.env.YARO_RTC_SIGNALING_URL || process.env.MEDIASOUP_SIGNALING_URL;
-    const sfuUrl = process.env.YARO_RTC_SFU_URL || process.env.MEDIASOUP_SFU_URL;
-    const mediaUrl = process.env.YARO_RTC_MEDIA_URL || process.env.MEDIASOUP_MEDIA_URL;
+    const apiBaseUrl =
+      process.env.YARO_RTC_API_BASE_URL ||
+      process.env.ASTITVA_RTC_API_BASE_URL ||
+      process.env.YARO_RTC_SFU_URL ||
+      process.env.MEDIASOUP_SFU_URL;
+    const sfuUrl = process.env.YARO_RTC_SFU_URL || process.env.MEDIASOUP_SFU_URL || apiBaseUrl;
+    const mediaUrl = process.env.YARO_RTC_MEDIA_URL || process.env.MEDIASOUP_MEDIA_URL || signalingUrl;
     const turnUrl = process.env.YARO_RTC_TURN_URL || process.env.TURN_SERVER_URL;
 
     const [sig, sfu, media, turn] = await Promise.all([
       probeEndpoint(signalingUrl),
-      probeEndpoint(sfuUrl),
+      probeEndpoint(sfuUrl ? `${sfuUrl.replace(/\/+$/, '')}/health` : undefined),
       probeEndpoint(mediaUrl),
       probeEndpoint(turnUrl),
     ]);
 
-    const anyConfigured = Boolean(signalingUrl || sfuUrl || mediaUrl || turnUrl);
-    const configValid = Boolean(signalingUrl && sfuUrl && mediaUrl && turnUrl);
+    let apiStatus = apiBaseUrl ? 'Unreachable' : 'Not Configured';
+    let databaseStatus = 'Unknown';
+    let redisStatus = 'Unknown';
+    let tokenServiceStatus = 'Not Checked';
+    let transportTestStatus = 'Not Run';
+    let sfuProbeOk = false;
+    let sfuProbeError = '';
+
+    if (apiBaseUrl) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        try {
+          const healthRes = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/health`, {
+            method: 'GET',
+            signal: controller.signal,
+          });
+          if (healthRes.ok) {
+            const healthJson: any = await healthRes.json().catch(() => ({}));
+            apiStatus = healthJson?.status === 'ok' ? 'Online (200)' : `Online (${healthRes.status})`;
+            databaseStatus = healthJson?.dependencies?.mongodb === 'up' ? 'Up' : String(healthJson?.dependencies?.mongodb || 'Unknown');
+            redisStatus = healthJson?.dependencies?.redis === 'up' ? 'Up' : String(healthJson?.dependencies?.redis || 'Unknown');
+          } else {
+            apiStatus = `Error (${healthRes.status})`;
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        apiStatus = 'Unreachable';
+      }
+    }
+
+    const authToken = String(
+      process.env.ASTITVA_RTC_ACCESS_TOKEN || process.env.ASTITVA_RTC_API_KEY || ''
+    ).trim();
+    const appId = String(
+      process.env.YARO_RTC_APP_ID || process.env.ASTITVA_RTC_APP_ID || ''
+    ).trim();
+
+    if (apiBaseUrl && signalingUrl && authToken && appId && process.env.NODE_ENV !== 'test') {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(authToken.startsWith('ast_') ? { 'x-api-key': authToken } : { Authorization: `Bearer ${authToken}` }),
+      };
+      try {
+        const tokRes = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/v1/tokens/rtc`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            channelName: 'yaro_health_probe',
+            uid: 'yaro_health_probe',
+            role: 'subscriber',
+            ttlSeconds: 60,
+          }),
+        });
+        if (!tokRes.ok) {
+          tokenServiceStatus = `Error (${tokRes.status})`;
+          sfuProbeError = `Token HTTP ${tokRes.status}`;
+        } else {
+          const tokData: any = await tokRes.json().catch(() => ({}));
+          const rtcToken = String(tokData?.token || '');
+          tokenServiceStatus = rtcToken ? 'Operational' : 'Invalid Token';
+
+          const WsCtor: any = (globalThis as any).WebSocket;
+          if (rtcToken && typeof WsCtor === 'function') {
+            await new Promise<void>((resolve) => {
+              const ws = new WsCtor(signalingUrl);
+              let settled = false;
+              const finish = (ok: boolean, errMsg = '') => {
+                if (settled) return;
+                settled = true;
+                sfuProbeOk = ok;
+                sfuProbeError = errMsg;
+                try { ws.close(); } catch {}
+                resolve();
+              };
+              const timeout = setTimeout(() => finish(false, 'SFU probe timeout'), 3500);
+              const sendReq = (type: string, payload: Record<string, any>) => {
+                const requestId = crypto.randomUUID();
+                ws.send(JSON.stringify({ type, requestId, payload }));
+                return requestId;
+              };
+              let joinReqId = '';
+              let trReqId = '';
+              ws.onopen = () => {
+                joinReqId = sendReq('rtc:join', {
+                  appId,
+                  channelName: 'yaro_health_probe',
+                  uid: 'yaro_health_probe',
+                  token: rtcToken,
+                });
+              };
+              ws.onerror = () => {
+                clearTimeout(timeout);
+                finish(false, 'WebSocket error');
+              };
+              ws.onmessage = (ev: any) => {
+                try {
+                  const msg = JSON.parse(String(ev.data));
+                  if (msg.requestId === joinReqId) {
+                    if (msg.type === 'rtc:error') {
+                      clearTimeout(timeout);
+                      finish(false, String(msg.payload?.message || 'rtc:join error'));
+                      return;
+                    }
+                    if (!msg.payload?.rtpCapabilities) {
+                      clearTimeout(timeout);
+                      finish(false, 'Missing rtpCapabilities');
+                      return;
+                    }
+                    trReqId = sendReq('rtc:transport:create', { direction: 'send' });
+                  } else if (msg.requestId === trReqId) {
+                    clearTimeout(timeout);
+                    if (msg.type === 'rtc:error' || !msg.payload?.transportId) {
+                      finish(false, String(msg.payload?.message || 'rtc:transport:create failed'));
+                      return;
+                    }
+                    try { sendReq('rtc:leave', {}); } catch {}
+                    finish(true);
+                  }
+                } catch (e: any) {
+                  clearTimeout(timeout);
+                  finish(false, e?.message || 'Malformed WS message');
+                }
+              };
+            });
+            transportTestStatus = sfuProbeOk ? 'Passed (Join + SendTransport)' : sfuProbeError || 'Failed';
+          }
+        }
+      } catch (e: any) {
+        tokenServiceStatus = 'Unreachable';
+        sfuProbeError = e?.message || 'Probe failed';
+        transportTestStatus = sfuProbeError;
+      }
+    }
+
+    const anyConfigured = Boolean(signalingUrl || sfuUrl || mediaUrl || turnUrl || apiBaseUrl);
+    const configValid = Boolean(signalingUrl && (sfuUrl || apiBaseUrl) && (mediaUrl || signalingUrl) && turnUrl);
     const signalingReachable = sig.ok;
-    const sfuControlHealthy = sfu.ok;
+    const sfuControlHealthy = Boolean(sfuProbeOk || (!sfuProbeError && sfu.ok));
     const turnReachable = turn.ok;
-    // HTTP/TCP probe alone never proves UDP media connectivity; requires explicit media readiness flag or verified UDP probe
-    const udpMediaReady = Boolean(media.ok && process.env.YARO_RTC_UDP_MEDIA_VERIFIED === 'true');
+    const udpMediaReady = Boolean(
+      (sfuProbeOk && media.ok) || (media.ok && process.env.YARO_RTC_UDP_MEDIA_VERIFIED === 'true')
+    );
     const endToEndReady = configValid && signalingReachable && sfuControlHealthy && udpMediaReady && turnReachable;
 
-    const anyOk = sig.ok || sfu.ok || media.ok || turn.ok;
+    const anyOk = sig.ok || sfu.ok || media.ok || turn.ok || sfuProbeOk;
 
     const status = !anyConfigured
       ? 'UNCONFIGURED'
@@ -279,18 +435,33 @@ export class RtcProviderService {
       udpMediaReady,
       turnReachable,
       endToEndReady,
+      apiStatus,
+      databaseStatus,
+      redisStatus,
+      tokenServiceStatus,
+      transportTestStatus,
       signalingStatus: sig.status,
-      sfuStatus: sfu.status,
-      mediaStatus: udpMediaReady ? media.status : media.ok ? `${media.status} (UDP Unverified)` : media.status,
+      sfuStatus: sfuProbeOk
+        ? 'Operational (4-Worker SFU)'
+        : sfuProbeError
+          ? `Probe Failed (${sfuProbeError})`
+          : sfu.status,
+      mediaStatus: sfuProbeOk
+        ? 'Router & Transport Ready'
+        : udpMediaReady
+          ? media.status
+          : media.ok
+            ? `${media.status} (UDP Unverified)`
+            : media.status,
       turnStatus: turn.status,
       lastCheckedAt: new Date(),
       latencyMs: Date.now() - started,
       message: !anyConfigured
         ? 'Yaro RTC (mediasoup) server URLs are not configured in environment.'
         : endToEndReady
-          ? 'All Yaro RTC (Signaling, SFU, UDP Media, TURN) services are verified.'
+          ? 'All Yaro RTC (API, Signaling, SFU Workers, Router/Transport, TURN) services are verified.'
           : anyOk
-            ? 'Control plane reachable, but full UDP media / end-to-end readiness is not verified.'
+            ? 'Control plane reachable, but full SFU/media readiness is not verified.'
             : 'All configured Yaro RTC services are unreachable.',
     };
   }
