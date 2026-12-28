@@ -372,3 +372,207 @@ test('11. getClientAgoraConfig blocks Agora client config when YARO_RTC is activ
   assert.equal(body?.code, 'RTC_PROVIDER_MISMATCH');
 });
 
+test('12. YaroRtcSessionService aligned contract includes appId, token, sessionToken, apiBaseUrl without secrets', () => {
+  const { YaroRtcSessionService } = require('../services/yaroRtcSession.service');
+  process.env.YARO_RTC_APP_ID = 'astitva_app_public_1';
+  process.env.YARO_RTC_API_BASE_URL = 'https://api.rtc.astitvainnovation.in';
+  process.env.YARO_RTC_SIGNALING_URL = 'wss://ws.rtc.astitvainnovation.in';
+  process.env.YARO_RTC_SIGNING_SECRET = 'super_secret_must_never_leak';
+
+  const pub = YaroRtcSessionService.getPublicClientConfig();
+  assert.equal(pub.appId, 'astitva_app_public_1');
+  assert.equal(pub.signalingUrl, 'wss://ws.rtc.astitvainnovation.in');
+  assert.equal((pub as any).secret, undefined);
+
+  const creds = YaroRtcSessionService.issueCredentials({
+    scope: 'voiceCalls',
+    roomId: 'call_12',
+    channelName: 'call_12',
+    userId: 'u_12',
+    role: 'publisher',
+  });
+  assert.equal(creds.appId, 'astitva_app_public_1');
+  assert.equal(creds.token, creds.sessionToken);
+  assert.equal(creds.apiBaseUrl, 'https://api.rtc.astitvainnovation.in');
+});
+
+test('13. Staged Astitva call credentials issue sessionId, callerCredentials, calleeCredentials while global AGORA stays active', async () => {
+  setupIntegrationStore();
+  const { RtcSessionService } = require('../services/yaroRtcSession.service');
+  const prevFetch = globalThis.fetch;
+  process.env.ASTITVA_RTC_STAGED_ENABLED = 'true';
+  process.env.ASTITVA_RTC_ALLOWED_PROJECT_IDS = 'proj_staged_1';
+  process.env.ASTITVA_RTC_API_KEY = 'ast_test_secret_key_never_expose';
+  process.env.YARO_RTC_APP_ID = 'ast_app_staged';
+  process.env.YARO_RTC_API_BASE_URL = 'https://api.rtc.astitvainnovation.in';
+
+  globalThis.fetch = (async (url: any, init: any) => {
+    const u = String(url);
+    if (u.endsWith('/v1/tokens/rtc')) {
+      const body = JSON.parse(String(init?.body || '{}'));
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ token: `ast_jwt_${body.uid}`, expiresAt: Math.floor(Date.now() / 1000) + 3600 }),
+      } as any;
+    }
+    if (u.endsWith('/v1/turn/credentials')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ iceServers: [{ urls: ['turn:turn.rtc.astitvainnovation.in:3478'] }] }),
+      } as any;
+    }
+    throw new Error('Unexpected fetch URL: ' + u);
+  }) as any;
+
+  try {
+    const res = await RtcSessionService.issueCallCredentials({
+      callType: 'voiceCalls',
+      channelName: 'call_staged_1',
+      callerUserId: 'user_caller',
+      calleeUserId: 'user_callee',
+      callerAgoraUid: 1001,
+      calleeAgoraUid: 1002,
+      projectId: 'proj_staged_1',
+      sessionExpiresAt: Date.now() + 60000,
+    });
+    assert.equal(res.provider, 'YARO_RTC');
+    assert.ok(res.sessionId);
+    assert.equal(res.appId, 'ast_app_staged');
+    assert.equal(res.apiBaseUrl, 'https://api.rtc.astitvainnovation.in');
+    assert.equal(res.callerCredentials.token, 'ast_jwt_user_caller');
+    assert.equal(res.calleeCredentials.token, 'ast_jwt_user_callee');
+    assert.equal(JSON.stringify(res).includes('ast_test_secret_key_never_expose'), false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    delete process.env.ASTITVA_RTC_STAGED_ENABLED;
+    delete process.env.ASTITVA_RTC_ALLOWED_PROJECT_IDS;
+    delete process.env.ASTITVA_RTC_API_KEY;
+  }
+});
+
+test('14. Staged Astitva rejects invalid project/organization scope and expired sessions', async () => {
+  setupIntegrationStore();
+  const {
+    RtcSessionService,
+    YaroRtcAuthorizationError,
+    YaroRtcSessionExpiredError,
+  } = require('../services/yaroRtcSession.service');
+  process.env.ASTITVA_RTC_STAGED_ENABLED = 'true';
+  process.env.ASTITVA_RTC_ALLOWED_PROJECT_IDS = 'proj_allowed_only';
+
+  try {
+    await assert.rejects(
+      () =>
+        RtcSessionService.issueCallCredentials({
+          callType: 'voiceCalls',
+          channelName: 'call_bad_proj',
+          callerUserId: 'u1',
+          calleeUserId: 'u2',
+          callerAgoraUid: 1001,
+          calleeAgoraUid: 1002,
+          projectId: 'proj_unauthorized',
+        }),
+      (err: any) => err instanceof YaroRtcAuthorizationError && err.statusCode === 403
+    );
+
+    await assert.rejects(
+      () =>
+        RtcSessionService.issueCallCredentials({
+          callType: 'voiceCalls',
+          channelName: 'call_expired',
+          callerUserId: 'u1',
+          calleeUserId: 'u2',
+          callerAgoraUid: 1001,
+          calleeAgoraUid: 1002,
+          projectId: 'proj_allowed_only',
+          sessionExpiresAt: Date.now() - 5000,
+        }),
+      (err: any) => err instanceof YaroRtcSessionExpiredError && err.statusCode === 401
+    );
+
+    await assert.rejects(
+      () =>
+        RtcSessionService.issueCallCredentials({
+          callType: 'voiceCalls',
+          channelName: 'call_self',
+          callerUserId: 'u1',
+          calleeUserId: 'u1',
+          callerAgoraUid: 1001,
+          calleeAgoraUid: 1001,
+          projectId: 'proj_allowed_only',
+        }),
+      (err: any) => err.statusCode === 400
+    );
+  } finally {
+    delete process.env.ASTITVA_RTC_STAGED_ENABLED;
+    delete process.env.ASTITVA_RTC_ALLOWED_PROJECT_IDS;
+  }
+});
+
+test('15. Token exchange failure throws YaroRtcNotConfiguredError without secret leak or Agora fallback', async () => {
+  setupIntegrationStore();
+  const { RtcSessionService, YaroRtcNotConfiguredError } = require('../services/yaroRtcSession.service');
+  const prevFetch = globalThis.fetch;
+  process.env.ASTITVA_RTC_STAGED_ENABLED = 'true';
+  process.env.ASTITVA_RTC_ALLOWED_PROJECT_IDS = 'proj_staged_fail';
+  process.env.ASTITVA_RTC_API_KEY = 'ast_secret_must_not_leak';
+  process.env.YARO_RTC_API_BASE_URL = 'https://api.rtc.astitvainnovation.in';
+
+  globalThis.fetch = (async () => ({
+    ok: false,
+    status: 401,
+    text: async () => 'Invalid API key',
+  })) as any;
+
+  try {
+    await assert.rejects(
+      () =>
+        RtcSessionService.issueCallCredentials({
+          callType: 'voiceCalls',
+          channelName: 'call_fail',
+          callerUserId: 'u1',
+          calleeUserId: 'u2',
+          callerAgoraUid: 1001,
+          calleeAgoraUid: 1002,
+          projectId: 'proj_staged_fail',
+        }),
+      (err: any) =>
+        err instanceof YaroRtcNotConfiguredError &&
+        err.statusCode === 503 &&
+        !String(err.message).includes('ast_secret_must_not_leak')
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    delete process.env.ASTITVA_RTC_STAGED_ENABLED;
+    delete process.env.ASTITVA_RTC_ALLOWED_PROJECT_IDS;
+    delete process.env.ASTITVA_RTC_API_KEY;
+  }
+});
+
+test('16. Non-staged user/project preserves global AGORA fallback regression', async () => {
+  setupIntegrationStore();
+  const { RtcSessionService } = require('../services/yaroRtcSession.service');
+  process.env.ASTITVA_RTC_STAGED_ENABLED = 'true';
+  process.env.ASTITVA_RTC_ALLOWED_PROJECT_IDS = 'proj_staged_only';
+
+  try {
+    const res = await RtcSessionService.issueCallCredentials({
+      callType: 'voiceCalls',
+      channelName: 'call_agora_default',
+      callerUserId: 'u1',
+      calleeUserId: 'u2',
+      callerAgoraUid: 1001,
+      calleeAgoraUid: 1002,
+    });
+    assert.equal(res.provider, 'AGORA');
+    assert.ok(res.callerToken);
+    assert.ok(res.hostToken);
+  } finally {
+    delete process.env.ASTITVA_RTC_STAGED_ENABLED;
+    delete process.env.ASTITVA_RTC_ALLOWED_PROJECT_IDS;
+  }
+});
+
+
