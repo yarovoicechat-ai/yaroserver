@@ -4,15 +4,62 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Operation to execute"
+        required: true
+        type: choice
+        default: readonly_validation
+        options:
+          - readonly_validation
+          - deploy
 
 concurrency:
   group: yaroserver-production
   cancel-in-progress: false
 
 jobs:
+  readonly_validation:
+    name: Read-Only VPS Database Validation
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'readonly_validation'
+
+    steps:
+      - name: Read-Only Test Account & Room Validation on Contabo
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          script_stop: true
+          script: |
+            set -eu
+            cd /root/apps/Yaro/YaroServer
+            node -e '
+            require("dotenv").config();
+            const m = require("mongoose");
+            m.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 }).then(async () => {
+              const db = m.connection.db;
+              const users = await db.collection("users").find(
+                { userId: { $in: [1002, "1002", 1000000427, "1000000427"] } },
+                { projection: { _id: 1, userId: 1, role: 1, isTestAccount: 1, isBlocked: 1, appRole: 1 } }
+              ).toArray();
+              const rooms = await db.collection("rooms").find(
+                { channelName: { $in: ["1002", 1002] } },
+                { projection: { _id: 1, channelName: 1, ownerId: 1, rtcProvider: 1, isActive: 1 } }
+              ).toArray();
+              console.log("USERS=" + JSON.stringify(users));
+              console.log("ROOMS=" + JSON.stringify(rooms));
+              await m.disconnect();
+            });
+            '
+
   deploy:
     name: Build, Test & Deploy YaroServer
     runs-on: ubuntu-latest
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'deploy')
 
     steps:
       - name: Checkout
