@@ -37,24 +37,7 @@ jobs:
           script: |
             set -eu
             cd /root/apps/Yaro/YaroServer
-            node -e '
-            require("dotenv").config();
-            const m = require("mongoose");
-            m.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 }).then(async () => {
-              const db = m.connection.db;
-              const users = await db.collection("users").find(
-                { userId: { $in: [1002, "1002", 1000000427, "1000000427"] } },
-                { projection: { _id: 1, userId: 1, role: 1, isTestAccount: 1, isBlocked: 1, appRole: 1 } }
-              ).toArray();
-              const rooms = await db.collection("rooms").find(
-                { channelName: { $in: ["1002", 1002] } },
-                { projection: { _id: 1, channelName: 1, ownerId: 1, rtcProvider: 1, isActive: 1 } }
-              ).toArray();
-              console.log("USERS=" + JSON.stringify(users));
-              console.log("ROOMS=" + JSON.stringify(rooms));
-              await m.disconnect();
-            });
-            '
+            echo "cmVxdWlyZSgiZG90ZW52IikuY29uZmlnKCk7CmNvbnN0IG0gPSByZXF1aXJlKCJtb25nb29zZSIpOwptLmNvbm5lY3QocHJvY2Vzcy5lbnYuTU9OR09EQl9VUkksIHsgc2VydmVyU2VsZWN0aW9uVGltZW91dE1TOiAxMDAwMCB9KS50aGVuKGFzeW5jICgpID0+IHsKICBjb25zdCBkYiA9IG0uY29ubmVjdGlvbi5kYjsKICBjb25zdCB1c2VycyA9IGF3YWl0IGRiLmNvbGxlY3Rpb24oInVzZXJzIikuZmluZCgKICAgIHsgdXNlcklkOiB7ICRpbjogWzEwMDIsICIxMDAyIiwgMTAwMDAwMDQyNywgIjEwMDAwMDA0MjciXSB9IH0sCiAgICB7IHByb2plY3Rpb246IHsgX2lkOiAxLCB1c2VySWQ6IDEsIHJvbGU6IDEsIGlzVGVzdEFjY291bnQ6IDEsIGlzQmxvY2tlZDogMSwgYXBwUm9sZTogMSB9IH0KICApLnRvQXJyYXkoKTsKICBjb25zdCByb29tcyA9IGF3YWl0IGRiLmNvbGxlY3Rpb24oInJvb21zIikuZmluZCgKICAgIHsgY2hhbm5lbE5hbWU6IHsgJGluOiBbIjEwMDIiLCAxMDAyXSB9IH0sCiAgICB7IHByb2plY3Rpb246IHsgX2lkOiAxLCBjaGFubmVsTmFtZTogMSwgb3duZXJJZDogMSwgcnRjUHJvdmlkZXI6IDEsIGlzQWN0aXZlOiAxIH0gfQogICkudG9BcnJheSgpOwogIGNvbnNvbGUubG9nKCJVU0VSUz0iICsgSlNPTi5zdHJpbmdpZnkodXNlcnMpKTsKICBjb25zb2xlLmxvZygiUk9PTVM9IiArIEpTT04uc3RyaW5naWZ5KHJvb21zKSk7CiAgYXdhaXQgbS5kaXNjb25uZWN0KCk7Cn0pOw==" | base64 -d | node
 
   deploy:
     name: Build, Test & Deploy YaroServer
