@@ -71,7 +71,7 @@ jobs:
             }
             trap rollback_env EXIT
             grep -vE '^(ASTITVA_RTC_STAGED_ENABLED|ASTITVA_RTC_TEST_ROOM_IDS|ASTITVA_RTC_TEST_USER_IDS)=' .env > .env.tmp
-            printf '\nASTITVA_RTC_STAGED_ENABLED=true\nASTITVA_RTC_TEST_ROOM_IDS=1002\nASTITVA_RTC_TEST_USER_IDS=6b09bbbc7d4d0a0c2d821326,6b0b35fe7d4d0a0c2d8cfba9\n' >> .env.tmp
+            printf '\nASTITVA_RTC_STAGED_ENABLED=true\nASTITVA_RTC_TEST_ROOM_IDS=1002,100000023\nASTITVA_RTC_TEST_USER_IDS=6b09bbbc7d4d0a0c2d821326,6b0b35fe7d4d0a0c2d8cfba9\n' >> .env.tmp
             chmod 600 .env.tmp
             mv .env.tmp .env
             grep -E '^(ASTITVA_RTC_STAGED_ENABLED|ASTITVA_RTC_TEST_ROOM_IDS|ASTITVA_RTC_TEST_USER_IDS)=' .env

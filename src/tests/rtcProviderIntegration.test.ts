@@ -668,4 +668,77 @@ test('17. Staged Voice Room routes test host and test room participants to YARO_
   }
 });
 
+test('18. Pilot routing overrides stale room.rtcProvider=AGORA when staged pilot ignores persisted provider', async () => {
+  setupIntegrationStore();
+  const { RtcSessionService } = require('../services/yaroRtcSession.service');
+  const prevFetch = globalThis.fetch;
+  process.env.ASTITVA_RTC_STAGED_ENABLED = 'true';
+  process.env.ASTITVA_RTC_TEST_USER_IDS = '6b09bbbc7d4d0a0c2d821326,6b0b35fe7d4d0a0c2d8cfba9';
+  process.env.ASTITVA_RTC_TEST_ROOM_IDS = '1002';
+  process.env.ASTITVA_RTC_API_KEY = 'ast_pilot_key';
+  process.env.YARO_RTC_APP_ID = 'dd81e23cfc781e40a88a51e4e7c04644';
+  process.env.YARO_RTC_API_BASE_URL = 'https://api.rtc.astitvainnovation.in';
+
+  globalThis.fetch = (async (url: any, init: any) => {
+    const u = String(url);
+    if (u.endsWith('/v1/tokens/rtc')) {
+      const body = JSON.parse(String(init?.body || '{}'));
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ token: `ast_${body.uid}_${body.role}`, expiresAt: Math.floor(Date.now() / 1000) + 3600 }),
+      } as any;
+    }
+    if (u.endsWith('/v1/turn/credentials')) {
+      return { ok: true, status: 200, json: async () => ({ iceServers: [] }) } as any;
+    }
+    throw new Error('Unexpected fetch: ' + u);
+  }) as any;
+
+  try {
+    // voiceClubController passes existingSessionProvider=null when ASTITVA_RTC_STAGED_ENABLED==='true'
+    const isStagedPilot = process.env.ASTITVA_RTC_STAGED_ENABLED === 'true';
+    const stalePersistedProvider = 'AGORA';
+    const hostRes = await RtcSessionService.issueRoomCredentials({
+      roomId: '1002',
+      channelName: 'voiceroom_1002',
+      userId: '6b09bbbc7d4d0a0c2d821326',
+      agoraUid: 1002,
+      isPublisher: true,
+      existingSessionProvider: isStagedPilot ? null : stalePersistedProvider,
+      roomOwnerId: '6b09bbbc7d4d0a0c2d821326',
+    });
+    assert.equal(hostRes.provider, 'YARO_RTC');
+
+    const partRes = await RtcSessionService.issueRoomCredentials({
+      roomId: '1002',
+      channelName: 'voiceroom_1002',
+      userId: '6b0b35fe7d4d0a0c2d8cfba9',
+      agoraUid: 1000000427,
+      isPublisher: false,
+      existingSessionProvider: isStagedPilot ? null : stalePersistedProvider,
+      roomOwnerId: '6b09bbbc7d4d0a0c2d821326',
+    });
+    assert.equal(partRes.provider, 'YARO_RTC');
+
+    // Pilot users in another room still get AGORA
+    const otherRoom = await RtcSessionService.issueRoomCredentials({
+      roomId: '100000026',
+      channelName: 'voiceroom_100000026',
+      userId: '6b09bbbc7d4d0a0c2d821326',
+      agoraUid: 1002,
+      isPublisher: true,
+      existingSessionProvider: null,
+      roomOwnerId: '6b09bbbc7d4d0a0c2d821326',
+    });
+    assert.equal(otherRoom.provider, 'AGORA');
+  } finally {
+    globalThis.fetch = prevFetch;
+    delete process.env.ASTITVA_RTC_STAGED_ENABLED;
+    delete process.env.ASTITVA_RTC_TEST_USER_IDS;
+    delete process.env.ASTITVA_RTC_TEST_ROOM_IDS;
+    delete process.env.ASTITVA_RTC_API_KEY;
+  }
+});
+
 
