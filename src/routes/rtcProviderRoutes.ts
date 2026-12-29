@@ -10,6 +10,7 @@ import {
   acknowledgeInfraAlert,
   getInfraAlerts,
   getInfraMonitoringSummary,
+  getRtcUsageAnalytics,
   resolveInfraAlert,
 } from '../controllers/rtcCapacityMonitor.controller';
 import { requireRoles, verifyToken } from '../middlewares/authorize.middleware';
@@ -31,5 +32,6 @@ router.get('/monitoring/summary', getInfraMonitoringSummary as any);
 router.get('/monitoring/alerts', getInfraAlerts as any);
 router.post('/monitoring/alerts/:id/acknowledge', acknowledgeInfraAlert as any);
 router.post('/monitoring/alerts/:id/resolve', resolveInfraAlert as any);
+router.get('/monitoring/usage-analytics', getRtcUsageAnalytics as any);
 
 export default router;

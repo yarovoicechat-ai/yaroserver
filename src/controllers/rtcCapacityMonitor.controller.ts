@@ -4,6 +4,7 @@ import sendResponse from '../utils/reponse';
 import { RtcEnvironment } from '../models/rtcProviderConfig.model';
 import { RtcInfraAlert } from '../models/rtcInfraAlert.model';
 import { RtcCapacityMonitorService } from '../services/rtcCapacityMonitor.service';
+import { RtcUsageAnalyticsService } from '../services/rtcUsageAnalytics.service';
 
 function parseEnv(raw: any): RtcEnvironment {
   return String(raw || '').toLowerCase() === 'staging' ? 'staging' : 'production';
@@ -51,5 +52,16 @@ export const resolveInfraAlert = async (req: AuthRequest, res: Response) => {
     return sendResponse(res, 200, true, 'Alert resolved', updated);
   } catch (err: any) {
     return sendResponse(res, 500, false, err?.message || 'Failed to resolve alert');
+  }
+};
+
+export const getRtcUsageAnalytics = async (req: AuthRequest, res: Response) => {
+  try {
+    const raw = String(req.query.range || '7d');
+    const range = raw === 'today' || raw === '7d' || raw === '30d' || raw === 'all' ? raw : '7d';
+    const data = await RtcUsageAnalyticsService.getAnalyticsSummary(range);
+    return sendResponse(res, 200, true, 'RTC usage analytics fetched', data);
+  } catch (err: any) {
+    return sendResponse(res, 500, false, err?.message || 'Failed to load RTC usage analytics');
   }
 };

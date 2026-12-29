@@ -485,6 +485,11 @@ const startServer = async (): Promise<void> => {
     startGreedyKingFinancialJobs();
     const { startBanScheduler } = await import("./services/banScheduler");
     startBanScheduler();
+    const { RtcCapacityMonitorService } = await import("./services/rtcCapacityMonitor.service");
+    const rtcMonitorInterval = setInterval(() => {
+      RtcCapacityMonitorService.evaluateAndPersist("production").catch(() => {});
+    }, 60_000);
+    rtcMonitorInterval.unref?.();
   } catch (error) {
     console.warn(`[WARN] Initial database connection failed: ${sanitizeMongoError(error)}. Retrying in background...`);
     const retryInterval = setInterval(async () => {

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RtcCapacityMonitorService } from '../services/rtcCapacityMonitor.service';
+import { RtcUsageAnalyticsService } from '../services/rtcUsageAnalytics.service';
 
 test('Capacity Monitor: healthy metrics produce zero alerts', () => {
   const alerts = RtcCapacityMonitorService.evaluateMetrics({
@@ -32,4 +33,19 @@ test('Capacity Monitor: simulated CPU 82%, RAM 85%, Disk 92%, SFU failure, TURN 
   assert.equal(byKey.get('host:disk')?.severity, 'RED');
   assert.equal(byKey.get('rtc:sfu')?.severity, 'RED');
   assert.equal(byKey.get('rtc:turn')?.severity, 'ORANGE');
+});
+
+test('Usage Analytics: computeRecordMinutes accurately measures ended and active server-timestamped intervals', () => {
+  const nowMs = Date.now();
+  const endedMins = RtcUsageAnalyticsService.computeRecordMinutes(
+    { durationSeconds: 180, joinedAt: new Date(nowMs - 300_000), status: 'ended' },
+    nowMs
+  );
+  assert.equal(endedMins, 3);
+
+  const activeMins = RtcUsageAnalyticsService.computeRecordMinutes(
+    { durationSeconds: 0, joinedAt: new Date(nowMs - 150_000), status: 'active' },
+    nowMs
+  );
+  assert.equal(activeMins, 2.5);
 });

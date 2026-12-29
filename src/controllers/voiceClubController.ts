@@ -987,6 +987,21 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
 
     await redis.set(sessionProviderKey, rtcCredentials.provider, 'EX', 3600).catch(() => {});
 
+    import('../services/rtcUsageAnalytics.service')
+      .then(({ RtcUsageAnalyticsService }) =>
+        RtcUsageAnalyticsService.recordJoin({
+          sessionType: 'voiceRoom',
+          sessionId: `vr_${resolvedChannelId}`,
+          roomId: resolvedChannelId,
+          roomName: String((roomDocument as any).title || resolvedChannelId),
+          hostUserId: String(roomDocument.ownerId || ''),
+          userId,
+          role: isPublisher ? 'host' : 'participant',
+          provider: rtcCredentials.provider,
+        })
+      )
+      .catch(() => {});
+
     return res.status(200).json({
       success: true,
       data: {
