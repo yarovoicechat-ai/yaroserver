@@ -8,7 +8,7 @@ import {
   checkPermission,
 } from "../middlewares/authorize.middleware";
 import { AgoraTokenService } from "../services/agora/agoraToken.service";
-import { RtcSessionService } from "../services/yaroRtcSession.service";
+import { RtcSessionService, YaroRtcSessionService } from "../services/yaroRtcSession.service";
 import { GiftTransaction, Gift } from "../gift/gift.model";
 import { GiftService } from "../gift/gift.service";
 import { User } from '../models/user.model';
@@ -76,26 +76,12 @@ async function expire() {
   );
 }
 async function credentials(room: any, userId: unknown) {
-  await RtcSessionService.assertLiveStreamingProvider(room.rtcProvider || 'AGORA');
-  const { project, certificate } = await AgoraTokenService.resolveProject(
-    room.projectId
-  );
-  // A session must stay on its original project even if the active project changes.
-  if (String(project._id) !== room.projectId || !certificate)
-    throw new Error("Live video project is unavailable.");
+  const provider = await RtcSessionService.assertLiveStreamingProvider(room.rtcProvider || 'AGORA');
   const isHost = String(room.host?._id || room.host) === String(userId);
   const isCoHost = (room.guests || []).some((guest: any) => String(guest.user?._id || guest.user) === String(userId));
   const agoraUid = uid(userId);
   const channelName = `live_${room._id}`;
-  const token = agoraToken.RtcTokenBuilder.buildTokenWithUid(
-    project.appId,
-    certificate,
-    channelName,
-    agoraUid,
-    isHost || isCoHost ? agoraToken.RtcRole.PUBLISHER : agoraToken.RtcRole.SUBSCRIBER,
-    3600,
-    3600
-  );
+
   import('../services/rtcUsageAnalytics.service')
     .then(({ RtcUsageAnalyticsService }) =>
       RtcUsageAnalyticsService.recordJoin({
@@ -106,11 +92,54 @@ async function credentials(room: any, userId: unknown) {
         hostUserId: String(room.host?._id || room.host || ''),
         userId: String(userId),
         role: isHost || isCoHost ? 'broadcaster' : 'viewer',
-        provider: room.rtcProvider === 'YARO_RTC' ? 'YARO_RTC' : 'AGORA',
+        provider: provider === 'YARO_RTC' ? 'YARO_RTC' : 'AGORA',
       })
     )
     .catch(() => {});
+
+  if (provider === 'YARO_RTC') {
+    const astitvaCreds = await YaroRtcSessionService.issueCredentialsAsync({
+      scope: 'liveStreaming',
+      roomId: String(room._id),
+      channelName,
+      userId: String(userId),
+      role: isHost || isCoHost ? 'publisher' : 'subscriber',
+      ttlSeconds: 3600,
+    });
+    return {
+      provider: 'astitva',
+      rawProvider: 'YARO_RTC',
+      rtcProvider: 'astitva',
+      appId: astitvaCreds.appId,
+      channelName,
+      token: astitvaCreds.token,
+      astitvaRtc: astitvaCreds,
+      agoraUid,
+      hostUid: room.hostUid,
+      isHost,
+      isCoHost,
+    };
+  }
+
+  const { project, certificate } = await AgoraTokenService.resolveProject(
+    room.projectId
+  );
+  // A session must stay on its original project even if the active project changes.
+  if (String(project._id) !== room.projectId || !certificate)
+    throw new Error("Live video project is unavailable.");
+  const token = agoraToken.RtcTokenBuilder.buildTokenWithUid(
+    project.appId,
+    certificate,
+    channelName,
+    agoraUid,
+    isHost || isCoHost ? agoraToken.RtcRole.PUBLISHER : agoraToken.RtcRole.SUBSCRIBER,
+    3600,
+    3600
+  );
   return {
+    provider: 'agora',
+    rawProvider: 'AGORA',
+    rtcProvider: 'agora',
     appId: project.appId,
     channelName,
     token,
@@ -506,16 +535,20 @@ router.post(
         },
       }
     );
-    const liveProvider = await RtcSessionService.assertLiveStreamingProvider(null);
-    const { project, certificate } = await AgoraTokenService.resolveProject();
-    if (!certificate)
-      return res
-        .status(503)
-        .json({
-          success: false,
-          message:
-            "Configure an Agora certificate in the panel before going live.",
-        });
+    const liveProvider = await RtcSessionService.assertLiveStreamingProvider(null, String(req.user!.id));
+    let resolvedProjectId = String(process.env.YARO_RTC_APP_ID || 'astitva_rtc');
+    if (liveProvider !== 'YARO_RTC') {
+      const { project, certificate } = await AgoraTokenService.resolveProject();
+      if (!certificate)
+        return res
+          .status(503)
+          .json({
+            success: false,
+            message:
+              "Configure an Agora certificate in the panel before going live.",
+          });
+      resolvedProjectId = String(project._id);
+    }
     const isPrivate = Boolean(req.body.isPrivate);
     const pin = String(req.body.pin || "").trim();
     if (isPrivate) {
@@ -541,7 +574,7 @@ router.post(
       country,
       isPrivate,
       pin: isPrivate ? pin : "",
-      projectId: String(project._id),
+      projectId: resolvedProjectId,
       rtcProvider: liveProvider,
       hostUid: uid(req.user!.id),
     });
@@ -1110,17 +1143,52 @@ router.post(
       return res.status(400).json({ success: false, message: `Maximum ${limit} guest(s) allowed` });
     }
     const guestUid = uid(targetUserId);
-    await RtcSessionService.assertLiveStreamingProvider((room as any).rtcProvider || 'AGORA');
-    const { project, certificate } = await AgoraTokenService.resolveProject(room.projectId);
-    const guestToken = agoraToken.RtcTokenBuilder.buildTokenWithUid(
-      project.appId,
-      certificate,
-      `live_${room._id}`,
-      guestUid,
-      agoraToken.RtcRole.PUBLISHER,
-      3600,
-      3600
-    );
+    const guestProvider = await RtcSessionService.assertLiveStreamingProvider((room as any).rtcProvider || 'AGORA');
+    let guestRtcPayload: Record<string, unknown>;
+    if (guestProvider === 'YARO_RTC') {
+      const guestCreds = await YaroRtcSessionService.issueCredentialsAsync({
+        scope: 'liveStreaming',
+        roomId: String(room._id),
+        channelName: `live_${room._id}`,
+        userId: String(targetUserId),
+        role: 'publisher',
+        ttlSeconds: 3600,
+      });
+      guestRtcPayload = {
+        provider: 'astitva',
+        rawProvider: 'YARO_RTC',
+        rtcProvider: 'astitva',
+        appId: guestCreds.appId,
+        channelName: guestCreds.channelName,
+        token: guestCreds.token,
+        astitvaRtc: guestCreds,
+        agoraUid: guestUid,
+        isHost: false,
+        isCoHost: true,
+      };
+    } else {
+      const { project, certificate } = await AgoraTokenService.resolveProject(room.projectId);
+      const guestToken = agoraToken.RtcTokenBuilder.buildTokenWithUid(
+        project.appId,
+        certificate,
+        `live_${room._id}`,
+        guestUid,
+        agoraToken.RtcRole.PUBLISHER,
+        3600,
+        3600
+      );
+      guestRtcPayload = {
+        provider: 'agora',
+        rawProvider: 'AGORA',
+        rtcProvider: 'agora',
+        appId: project.appId,
+        channelName: `live_${room._id}`,
+        token: guestToken,
+        agoraUid: guestUid,
+        isHost: false,
+        isCoHost: true,
+      };
+    }
     if (!await reserveLiveGuest(String(room._id), String(req.user.id), targetUserId, guestUid, limit)) {
       return res.status(409).json({ success: false, message: 'Guest already joined or the live layout is full.' });
     }
@@ -1129,14 +1197,7 @@ router.post(
     if (io) {
       io.to(`user:${targetUserId}`).emit("live:guest_accepted", {
         roomId: String(room._id),
-        rtc: {
-          appId: project.appId,
-          channelName: `live_${room._id}`,
-          token: guestToken,
-          agoraUid: guestUid,
-          isHost: false,
-          isCoHost: true,
-        },
+        rtc: guestRtcPayload,
       });
       io.to(getLiveBroadcastRoomChannel(String(room._id))).emit("live:guest_joined", {
         guest: {

@@ -15,6 +15,7 @@ on:
           - readonly_validation
           - staged_activation
           - all_rooms_yaro_rtc
+          - live_staged_host
           - deploy
 
 concurrency:
@@ -113,6 +114,35 @@ jobs:
             curl --fail --silent --show-error --retry 15 --retry-delay 2 --retry-connrefused --max-time 5 http://127.0.0.1:3101/health
             curl --fail --silent --show-error --retry 15 --retry-delay 2 --retry-connrefused --max-time 5 https://api.yaroapp.in/api/management/agora/client-config | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log("CLIENT_CONFIG=",d.success,d.data?.appId);'
             echo "ALL_ROOMS_YARO_RTC=OK backup=$BACKUP_ENV"
+
+  live_staged_host:
+    name: Enable Staged QA Live Host (1002 / 6b09bbbc7d4d0a0c2d821326)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'live_staged_host'
+
+    steps:
+      - name: Configure ASTITVA_RTC_LIVE_STAGED_HOST_IDS and Reload yaro-backend
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          script_stop: true
+          script: |
+            set -eu
+            cd /root/apps/Yaro/YaroServer
+            BACKUP_ENV=".env.bak.$(date +%Y%m%d-%H%M%S)"
+            cp .env "$BACKUP_ENV"
+            chmod 600 "$BACKUP_ENV"
+            grep -vE '^ASTITVA_RTC_LIVE_STAGED_HOST_IDS=' .env > .env.tmp
+            printf '\nASTITVA_RTC_LIVE_STAGED_HOST_IDS=6b09bbbc7d4d0a0c2d821326\n' >> .env.tmp
+            chmod 600 .env.tmp
+            mv .env.tmp .env
+            pm2 reload yaro-backend --update-env
+            sleep 5
+            curl --fail --silent --show-error --retry 15 --retry-delay 2 --retry-connrefused --max-time 5 http://127.0.0.1:3101/health
+            echo "LIVE_STAGED_HOST=OK backup=$BACKUP_ENV"
 
   deploy:
     name: Build, Test & Deploy YaroServer

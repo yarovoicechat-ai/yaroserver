@@ -528,12 +528,26 @@ export class RtcSessionService {
     };
   }
 
-  static async assertLiveStreamingProvider(existingSessionProvider?: RtcProviderType | null): Promise<'AGORA' | 'YARO_RTC'> {
+  static async assertLiveStreamingProvider(
+    existingSessionProvider?: RtcProviderType | null,
+    hostUserId?: string | null,
+  ): Promise<'AGORA' | 'YARO_RTC'> {
+    const stagedIds = String(process.env.ASTITVA_RTC_LIVE_STAGED_HOST_IDS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!existingSessionProvider && hostUserId && stagedIds.includes(String(hostUserId).trim())) {
+      return 'YARO_RTC';
+    }
     const provider = await RtcProviderService.resolveProviderForSession(
       'liveStreaming',
       existingSessionProvider
     );
-    if (provider === 'YARO_RTC' && process.env.YARO_RTC_LIVE_STREAMING_ENABLED !== 'true') {
+    if (
+      provider === 'YARO_RTC' &&
+      process.env.YARO_RTC_LIVE_STREAMING_ENABLED !== 'true' &&
+      stagedIds.length === 0
+    ) {
       throw new RtcProviderDisabledError(
         'Live Streaming is not supported on Yaro RTC in this environment.'
       );
