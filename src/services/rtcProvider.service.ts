@@ -118,7 +118,99 @@ async function probeEndpoint(rawUrl: string | undefined, timeoutMs = 2500): Prom
   }
 }
 
+export type RtcCircuitState = 'NORMAL' | 'DEGRADED' | 'PRIMARY_UNAVAILABLE';
+
+export interface RtcCircuitSnapshot {
+  state: RtcCircuitState;
+  consecutiveFailures: number;
+  fallbackActive: boolean;
+  cooldownUntilMs: number;
+  lastTransitionReason: string;
+  lastTransitionAt: string | null;
+}
+
+const CIRCUIT_FAILURE_THRESHOLD = 3;
+const CIRCUIT_COOLDOWN_MS = 60_000;
+const circuitMemoryStore = new Map<string, RtcCircuitSnapshot>();
+
 export class RtcProviderService {
+  static getCircuitSnapshot(environment: RtcEnvironment = 'production'): RtcCircuitSnapshot {
+    const existing = circuitMemoryStore.get(environment);
+    if (existing) {
+      if (existing.state === 'PRIMARY_UNAVAILABLE' && Date.now() >= existing.cooldownUntilMs) {
+        const halfOpen: RtcCircuitSnapshot = {
+          ...existing,
+          state: 'DEGRADED',
+          fallbackActive: false,
+          lastTransitionReason: 'Cooldown elapsed; probing YARO_RTC recovery',
+          lastTransitionAt: new Date().toISOString(),
+        };
+        circuitMemoryStore.set(environment, halfOpen);
+        return halfOpen;
+      }
+      return existing;
+    }
+    const init: RtcCircuitSnapshot = {
+      state: 'NORMAL',
+      consecutiveFailures: 0,
+      fallbackActive: false,
+      cooldownUntilMs: 0,
+      lastTransitionReason: 'YARO_RTC healthy',
+      lastTransitionAt: null,
+    };
+    circuitMemoryStore.set(environment, init);
+    return init;
+  }
+
+  private static async persistCircuitSnapshot(environment: RtcEnvironment, snap: RtcCircuitSnapshot) {
+    circuitMemoryStore.set(environment, snap);
+    try {
+      if (mongoose.connection?.readyState === 1 && process.env.NODE_ENV !== 'test') {
+        const { default: redis } = await import('../configs/redisConfig');
+        if (redis && typeof (redis as any).set === 'function') {
+          await (redis as any).set(`yaro:rtc:circuit_breaker:${environment}`, JSON.stringify(snap), 'EX', 300);
+        }
+      }
+    } catch {
+      // Non-fatal: in-memory snapshot remains authoritative for this instance
+    }
+  }
+
+  static async recordYaroRtcSuccess(environment: RtcEnvironment = 'production', reason = 'YARO_RTC health/session verified') {
+    const prev = this.getCircuitSnapshot(environment);
+    if (prev.state === 'NORMAL' && prev.consecutiveFailures === 0 && !prev.fallbackActive) return prev;
+    const next: RtcCircuitSnapshot = {
+      state: 'NORMAL',
+      consecutiveFailures: 0,
+      fallbackActive: false,
+      cooldownUntilMs: 0,
+      lastTransitionReason: reason,
+      lastTransitionAt: new Date().toISOString(),
+    };
+    await this.persistCircuitSnapshot(environment, next);
+    return next;
+  }
+
+  static async recordYaroRtcFailure(reason: string, environment: RtcEnvironment = 'production') {
+    const prev = this.getCircuitSnapshot(environment);
+    const failures = prev.consecutiveFailures + 1;
+    const tripped = failures >= CIRCUIT_FAILURE_THRESHOLD;
+    const next: RtcCircuitSnapshot = {
+      state: tripped ? 'PRIMARY_UNAVAILABLE' : 'DEGRADED',
+      consecutiveFailures: failures,
+      fallbackActive: tripped,
+      cooldownUntilMs: tripped ? Date.now() + CIRCUIT_COOLDOWN_MS : 0,
+      lastTransitionReason: reason,
+      lastTransitionAt: new Date().toISOString(),
+    };
+    await this.persistCircuitSnapshot(environment, next);
+    return next;
+  }
+
+  static async resetCircuitBreaker(environment: RtcEnvironment = 'production') {
+    return this.recordYaroRtcSuccess(environment, 'Circuit breaker reset');
+  }
+
   static async getOrCreateConfig(environment: RtcEnvironment = 'production'): Promise<IRtcProviderConfig> {
     let config = await RtcProviderConfig.findOne({ environment });
     if (!config) {
@@ -168,7 +260,15 @@ export class RtcProviderService {
       throw new RtcProviderDisabledError('Yaro RTC is currently disabled.');
     }
 
-    return selected === 'YARO_RTC' ? 'YARO_RTC' : 'AGORA';
+    if (selected === 'YARO_RTC') {
+      const circuit = this.getCircuitSnapshot(environment);
+      if (circuit.fallbackActive && circuit.state === 'PRIMARY_UNAVAILABLE' && config.agoraEnabled) {
+        return 'AGORA';
+      }
+      return 'YARO_RTC';
+    }
+
+    return 'AGORA';
   }
 
   static async checkAgoraHealth() {
@@ -311,99 +411,91 @@ export class RtcProviderService {
     ).trim();
 
     if (apiBaseUrl && signalingUrl && authToken && appId && process.env.NODE_ENV !== 'test') {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        ...(authToken.startsWith('ast_') ? { 'x-api-key': authToken } : { Authorization: `Bearer ${authToken}` }),
-      };
       try {
-        const tokRes = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/v1/tokens/rtc`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            channelName: 'yaro_health_probe',
-            uid: 'yaro_health_probe',
-            role: 'subscriber',
-            ttlSeconds: 60,
-          }),
+        const { YaroRtcSessionService } = await import('./yaroRtcSession.service');
+        const probeCreds = await YaroRtcSessionService.issueCredentialsAsync({
+          scope: 'voiceRooms',
+          roomId: 'yaro_health_probe',
+          channelName: 'yaro_health_probe',
+          userId: 'yaro_health_probe',
+          role: 'subscriber',
+          ttlSeconds: 60,
         });
-        if (!tokRes.ok) {
-          tokenServiceStatus = `Error (${tokRes.status})`;
-          sfuProbeError = `Token HTTP ${tokRes.status}`;
-        } else {
-          const tokData: any = await tokRes.json().catch(() => ({}));
-          const rtcToken = String(tokData?.token || '');
-          tokenServiceStatus = rtcToken ? 'Operational' : 'Invalid Token';
+        const rtcToken = String(probeCreds?.token || '');
+        const hasValidExpiry = Boolean(probeCreds?.expiresAt && Number.isFinite(Date.parse(probeCreds.expiresAt)));
+        tokenServiceStatus = rtcToken && hasValidExpiry ? 'Operational' : 'Invalid Token';
 
-          const WsCtor: any = (globalThis as any).WebSocket;
-          if (rtcToken && typeof WsCtor === 'function') {
-            await new Promise<void>((resolve) => {
-              const ws = new WsCtor(signalingUrl);
-              let settled = false;
-              const finish = (ok: boolean, errMsg = '') => {
-                if (settled) return;
-                settled = true;
-                sfuProbeOk = ok;
-                sfuProbeError = errMsg;
-                try { ws.close(); } catch {}
-                resolve();
-              };
-              const timeout = setTimeout(() => finish(false, 'SFU probe timeout'), 3500);
-              const sendReq = (type: string, payload: Record<string, any>) => {
-                const requestId = crypto.randomUUID();
-                ws.send(JSON.stringify({ type, requestId, payload }));
-                return requestId;
-              };
-              let joinReqId = '';
-              let trReqId = '';
-              ws.onopen = () => {
-                joinReqId = sendReq('rtc:join', {
-                  appId,
-                  channelName: 'yaro_health_probe',
-                  uid: 'yaro_health_probe',
-                  token: rtcToken,
-                });
-              };
-              ws.onerror = () => {
-                clearTimeout(timeout);
-                finish(false, 'WebSocket error');
-              };
-              ws.onmessage = (ev: any) => {
-                try {
-                  const msg = JSON.parse(String(ev.data));
-                  if (msg.requestId === joinReqId) {
-                    if (msg.type === 'rtc:error') {
-                      clearTimeout(timeout);
-                      finish(false, String(msg.payload?.message || 'rtc:join error'));
-                      return;
-                    }
-                    if (!msg.payload?.rtpCapabilities) {
-                      clearTimeout(timeout);
-                      finish(false, 'Missing rtpCapabilities');
-                      return;
-                    }
-                    trReqId = sendReq('rtc:transport:create', { direction: 'send' });
-                  } else if (msg.requestId === trReqId) {
+        const WsCtor: any = (globalThis as any).WebSocket;
+        if (rtcToken && typeof WsCtor === 'function') {
+          await new Promise<void>((resolve) => {
+            const ws = new WsCtor(signalingUrl);
+            let settled = false;
+            const finish = (ok: boolean, errMsg = '') => {
+              if (settled) return;
+              settled = true;
+              sfuProbeOk = ok;
+              sfuProbeError = errMsg;
+              try { ws.close(); } catch { }
+              resolve();
+            };
+            const timeout = setTimeout(() => finish(false, 'SFU probe timeout'), 3500);
+            const sendReq = (type: string, payload: Record<string, any>) => {
+              const requestId = crypto.randomUUID();
+              ws.send(JSON.stringify({ type, requestId, payload }));
+              return requestId;
+            };
+            let joinReqId = '';
+            let trReqId = '';
+            ws.onopen = () => {
+              joinReqId = sendReq('rtc:join', {
+                appId: probeCreds.appId || appId,
+                channelName: 'yaro_health_probe',
+                uid: 'yaro_health_probe',
+                token: rtcToken,
+              });
+            };
+            ws.onerror = () => {
+              clearTimeout(timeout);
+              finish(false, 'WebSocket error');
+            };
+            ws.onmessage = (ev: any) => {
+              try {
+                const msg = JSON.parse(String(ev.data));
+                if (msg.requestId === joinReqId) {
+                  if (msg.type === 'rtc:error') {
                     clearTimeout(timeout);
-                    if (msg.type === 'rtc:error' || !msg.payload?.transportId) {
-                      finish(false, String(msg.payload?.message || 'rtc:transport:create failed'));
-                      return;
-                    }
-                    try { sendReq('rtc:leave', {}); } catch {}
-                    finish(true);
+                    finish(false, String(msg.payload?.message || 'rtc:join error'));
+                    return;
                   }
-                } catch (e: any) {
+                  if (!msg.payload?.rtpCapabilities) {
+                    clearTimeout(timeout);
+                    finish(false, 'Missing rtpCapabilities');
+                    return;
+                  }
+                  trReqId = sendReq('rtc:transport:create', { direction: 'send' });
+                } else if (msg.requestId === trReqId) {
                   clearTimeout(timeout);
-                  finish(false, e?.message || 'Malformed WS message');
+                  if (msg.type === 'rtc:error' || !msg.payload?.transportId || !msg.payload?.dtlsParameters) {
+                    finish(false, String(msg.payload?.message || 'rtc:transport:create failed'));
+                    return;
+                  }
+                  try { sendReq('rtc:leave', {}); } catch { }
+                  finish(true);
                 }
-              };
-            });
-            transportTestStatus = sfuProbeOk ? 'Passed (Join + SendTransport)' : sfuProbeError || 'Failed';
-          }
+              } catch (e: any) {
+                clearTimeout(timeout);
+                finish(false, e?.message || 'Malformed WS message');
+              }
+            };
+          });
+          transportTestStatus = sfuProbeOk ? 'Passed (Join + SendTransport)' : sfuProbeError || 'Failed';
         }
       } catch (e: any) {
-        tokenServiceStatus = 'Unreachable';
-        sfuProbeError = e?.message || 'Probe failed';
-        transportTestStatus = sfuProbeError;
+        const msg = String(e?.message || 'Token probe failed');
+        const statusMatch = msg.match(/\((\d{3})\)/);
+        tokenServiceStatus = statusMatch ? `Error (${statusMatch[1]})` : 'Error';
+        sfuProbeError = statusMatch ? `Token HTTP ${statusMatch[1]}` : 'Token exchange failed';
+        transportTestStatus = 'Not Run';
       }
     }
 

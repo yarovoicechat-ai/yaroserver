@@ -963,8 +963,18 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
     }
 
     const { RtcSessionService } = await import('../services/yaroRtcSession.service');
-    const isStagedPilot = process.env.ASTITVA_RTC_STAGED_ENABLED === 'true';
-    const existingProvider = isStagedPilot ? null : ((roomDocument as any).rtcProvider || null);
+    const sessionProviderKey = `yaro:room:rtc_provider:${resolvedChannelId}`;
+    const redisSessionProvider = await redis.get(sessionProviderKey).catch(() => null);
+    const hasActiveSeatedOccupants = Boolean(
+      Array.isArray(roomState?.seats) && roomState.seats.some((s: any) => Boolean(s?.user))
+    );
+    let existingProvider: 'AGORA' | 'YARO_RTC' | null = null;
+    if (redisSessionProvider === 'AGORA' || redisSessionProvider === 'YARO_RTC') {
+      existingProvider = redisSessionProvider;
+    } else if (hasActiveSeatedOccupants && (roomDocument as any).rtcProvider === 'AGORA') {
+      existingProvider = 'AGORA';
+    }
+
     const rtcCredentials = await RtcSessionService.issueRoomCredentials({
       roomId: resolvedChannelId,
       channelName: `voiceroom_${resolvedChannelId}`,
@@ -975,12 +985,7 @@ export const getVoiceRoomToken = async (req: AuthRequest, res: Response) => {
       roomOwnerId: String(roomDocument.ownerId || ''),
     });
 
-    if (!isStagedPilot && !existingProvider) {
-      await Room.updateOne(
-        { _id: roomDocument._id, rtcProvider: { $exists: false } },
-        { $set: { rtcProvider: rtcCredentials.provider } }
-      ).catch(() => {});
-    }
+    await redis.set(sessionProviderKey, rtcCredentials.provider, 'EX', 3600).catch(() => {});
 
     return res.status(200).json({
       success: true,

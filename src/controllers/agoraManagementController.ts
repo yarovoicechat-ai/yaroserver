@@ -199,7 +199,7 @@ export const updateSwitchPolicy = async (req: Request, res: Response, next: Next
 export const getClientAgoraConfig = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { RtcProviderMismatchError, RtcProviderService } = await import('../services/rtcProvider.service');
-    const provider = await RtcProviderService.resolveProviderForSession('voiceRooms', null);
+    const provider = await RtcProviderService.resolveProviderForSession('liveStreaming', null);
     if (provider !== 'AGORA') {
       throw new RtcProviderMismatchError(`Active RTC provider is ${provider}. Agora client config is disabled.`);
     }

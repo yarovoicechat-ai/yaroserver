@@ -25,6 +25,25 @@ export const getRtcProviderSettings = async (req: AuthRequest, res: Response) =>
   try {
     const env = parseEnv(req.query.environment);
     const config = await RtcProviderService.getOrCreateConfig(env);
+    let liveAgoraPreview = config.health?.agora?.appIdPreview || '';
+    try {
+      const { AgoraTokenService } = await import('../services/agora/agoraToken.service');
+      const resolved = await AgoraTokenService.resolveProject();
+      const liveAppId = String(resolved?.project?.appId || '').trim();
+      if (liveAppId.length >= 16) {
+        liveAgoraPreview = `${liveAppId.slice(0, 6)}...${liveAppId.slice(-4)}`;
+      }
+    } catch {
+      // Keep stored preview when DB/active project is unavailable
+    }
+
+    const healthPayload = {
+      ...(config.health || {}),
+      agora: {
+        ...(config.health?.agora || {}),
+        ...(liveAgoraPreview ? { appIdPreview: liveAgoraPreview, appIdConfigured: true } : {}),
+      },
+    };
 
     // Never expose Agora App Certificate or RTC signing secrets
     const sanitizedConfig = {
@@ -35,7 +54,7 @@ export const getRtcProviderSettings = async (req: AuthRequest, res: Response) =>
       yaroRtcEnabled: config.yaroRtcEnabled,
       perServiceEnabled: config.perServiceEnabled,
       serviceScopes: config.serviceScopes,
-      health: config.health,
+      health: healthPayload,
       version: config.version,
       lastSwitchedAt: config.lastSwitchedAt,
       lastSwitchedBy: config.lastSwitchedBy,
@@ -43,26 +62,27 @@ export const getRtcProviderSettings = async (req: AuthRequest, res: Response) =>
       updatedAt: config.updatedAt,
       yaroRtcConfigured: Boolean(
         process.env.YARO_RTC_SIGNALING_URL ||
-          process.env.MEDIASOUP_SIGNALING_URL ||
-          process.env.YARO_RTC_SFU_URL ||
-          process.env.MEDIASOUP_SFU_URL ||
-          process.env.YARO_RTC_API_BASE_URL ||
-          process.env.ASTITVA_RTC_API_BASE_URL
+        process.env.MEDIASOUP_SIGNALING_URL ||
+        process.env.YARO_RTC_SFU_URL ||
+        process.env.MEDIASOUP_SFU_URL ||
+        process.env.YARO_RTC_API_BASE_URL ||
+        process.env.ASTITVA_RTC_API_BASE_URL
       ),
-      stagedPilot: {
-        enabled: process.env.ASTITVA_RTC_STAGED_ENABLED === 'true',
-        provider: process.env.ASTITVA_RTC_STAGED_ENABLED === 'true' ? 'YARO_RTC' : 'AGORA',
-        testRoomIds: String(process.env.ASTITVA_RTC_TEST_ROOM_IDS || '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        testUserCount: String(process.env.ASTITVA_RTC_TEST_USER_IDS || '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean).length,
-        scope: 'voiceRooms',
-        liveStreamingProvider: 'AGORA',
+      servicePolicy: {
+        voiceRooms: config.perServiceEnabled ? config.serviceScopes?.voiceRooms : config.activeProvider,
+        liveStreaming: config.perServiceEnabled ? config.serviceScopes?.liveStreaming : config.activeProvider,
+        allRoomsYaroRtc: Boolean(
+          (config.perServiceEnabled && config.serviceScopes?.voiceRooms === 'YARO_RTC') ||
+          (!config.perServiceEnabled && config.activeProvider === 'YARO_RTC')
+        ),
+        primaryProvider:
+          (config.perServiceEnabled && config.serviceScopes?.voiceRooms === 'YARO_RTC') ||
+          config.activeProvider === 'YARO_RTC'
+            ? 'YARO_RTC'
+            : 'AGORA',
+        backupProvider: config.agoraEnabled ? 'AGORA' : 'NONE',
       },
+      circuitBreaker: RtcProviderService.getCircuitSnapshot(env),
       liveStreamingSupport: {
         AGORA: true,
         YARO_RTC: Boolean(process.env.YARO_RTC_LIVE_STREAMING_ENABLED === 'true'),
@@ -179,7 +199,7 @@ export const runRtcHealthCheck = async (req: AuthRequest, res: Response) => {
         ipAddress: getRequestIp(req),
         userAgent: String(req.headers['user-agent'] || ''),
         details: `Manual RTC health check executed for ${target}`,
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     return sendResponse(res, 200, true, 'RTC health check completed', updated);

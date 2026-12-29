@@ -741,4 +741,122 @@ test('18. Pilot routing overrides stale room.rtcProvider=AGORA when staged pilot
   }
 });
 
+test('19. All Voice Rooms and non-pilot users resolve to YARO_RTC when voiceRooms=YARO_RTC without pilot env vars', async () => {
+  await RtcProviderService.resetCircuitBreaker('production');
+  (RtcProviderConfig as any).findOne = async () => ({
+    environment: 'production',
+    activeProvider: 'AGORA',
+    agoraEnabled: true,
+    yaroRtcEnabled: false,
+    perServiceEnabled: true,
+    serviceScopes: { voiceCalls: 'AGORA', videoCalls: 'AGORA', voiceRooms: 'YARO_RTC', liveStreaming: 'AGORA' },
+    version: 1,
+  });
+
+  const prevFetch = globalThis.fetch;
+  process.env.ASTITVA_RTC_API_KEY = 'ast_test_all_rooms_key';
+  globalThis.fetch = (async (url: any) => {
+    if (String(url).includes('/v1/tokens/rtc')) {
+      return { ok: true, status: 201, json: async () => ({ token: 'ast-all-rooms-jwt', expiresAt: new Date(Date.now() + 3600_000).toISOString() }) } as any;
+    }
+    return { ok: true, status: 201, json: async () => ({ iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }] }) } as any;
+  }) as any;
+
+  try {
+    for (const [roomId, userId] of [
+      ['100000023', 'non_pilot_user_1'],
+      ['100000099', 'non_pilot_host_2'],
+      ['100000999', 'new_room_participant_3'],
+    ]) {
+      const creds = await RtcSessionService.issueRoomCredentials({
+        roomId,
+        channelName: `voiceroom_${roomId}`,
+        userId,
+        agoraUid: 555123,
+        isPublisher: true,
+        existingSessionProvider: null,
+      });
+      assert.equal(creds.provider, 'YARO_RTC');
+    }
+
+    // Existing active AGORA session completes on AGORA
+    const activeAgora = await RtcSessionService.issueRoomCredentials({
+      roomId: '100000055',
+      channelName: 'voiceroom_100000055',
+      userId: 'legacy_host_1',
+      agoraUid: 777111,
+      isPublisher: true,
+      existingSessionProvider: 'AGORA',
+    });
+    assert.equal(activeAgora.provider, 'AGORA');
+  } finally {
+    globalThis.fetch = prevFetch;
+    delete process.env.ASTITVA_RTC_API_KEY;
+  }
+});
+
+test('20. Live Streaming remains AGORA and getClientAgoraConfig stays HTTP 200 when voiceRooms=YARO_RTC', async () => {
+  await RtcProviderService.resetCircuitBreaker('production');
+  (RtcProviderConfig as any).findOne = async () => ({
+    environment: 'production',
+    activeProvider: 'AGORA',
+    agoraEnabled: true,
+    yaroRtcEnabled: false,
+    perServiceEnabled: true,
+    serviceScopes: { voiceCalls: 'AGORA', videoCalls: 'AGORA', voiceRooms: 'YARO_RTC', liveStreaming: 'AGORA' },
+    version: 1,
+  });
+
+  const liveProvider = await RtcSessionService.assertLiveStreamingProvider(null);
+  assert.equal(liveProvider, 'AGORA');
+
+  const { getClientAgoraConfig } = await import('../controllers/agoraManagementController');
+  const { AgoraTokenService } = await import('../services/agora/agoraToken.service');
+  const prevResolve = AgoraTokenService.resolveProject;
+  AgoraTokenService.resolveProject = async () => ({
+    project: { _id: 'proj_1', appId: '8806cba8ba6c4afa8e3baa41d4388b28', environment: 'production' } as any,
+    certificate: 'cert_test',
+    configVersion: 1,
+  });
+
+  let statusCode = 0;
+  let body: any = null;
+  try {
+    await getClientAgoraConfig({} as any, {
+      status: (c: number) => {
+        statusCode = c;
+        return { json: (b: any) => { body = b; return b; } };
+      },
+    } as any, (() => {}) as any);
+    assert.equal(statusCode, 200);
+    assert.equal(body?.data?.appId, '8806cba8ba6c4afa8e3baa41d4388b28');
+  } finally {
+    AgoraTokenService.resolveProject = prevResolve;
+  }
+});
+
+test('21. Circuit breaker falls back to AGORA after 3 failures and recovers to YARO_RTC', async () => {
+  await RtcProviderService.resetCircuitBreaker('production');
+  (RtcProviderConfig as any).findOne = async () => ({
+    environment: 'production',
+    activeProvider: 'AGORA',
+    agoraEnabled: true,
+    yaroRtcEnabled: false,
+    perServiceEnabled: true,
+    serviceScopes: { voiceCalls: 'AGORA', videoCalls: 'AGORA', voiceRooms: 'YARO_RTC', liveStreaming: 'AGORA' },
+    version: 1,
+  });
+
+  await RtcProviderService.recordYaroRtcFailure('probe 1 failed', 'production');
+  await RtcProviderService.recordYaroRtcFailure('probe 2 failed', 'production');
+  assert.equal(await RtcProviderService.resolveProviderForSession('voiceRooms', null, 'production'), 'YARO_RTC');
+
+  await RtcProviderService.recordYaroRtcFailure('probe 3 failed', 'production');
+  assert.equal(await RtcProviderService.resolveProviderForSession('voiceRooms', null, 'production'), 'AGORA');
+
+  await RtcProviderService.recordYaroRtcSuccess('production', 'Recovered');
+  assert.equal(await RtcProviderService.resolveProviderForSession('voiceRooms', null, 'production'), 'YARO_RTC');
+});
+
+
 
