@@ -75,9 +75,14 @@ export const getRtcProviderSettings = async (req: AuthRequest, res: Response) =>
           (config.perServiceEnabled && config.serviceScopes?.voiceRooms === 'YARO_RTC') ||
           (!config.perServiceEnabled && config.activeProvider === 'YARO_RTC')
         ),
+        allLiveYaroRtc: Boolean(
+          (config.perServiceEnabled && config.serviceScopes?.liveStreaming === 'YARO_RTC') ||
+          (!config.perServiceEnabled && config.activeProvider === 'YARO_RTC')
+        ),
         primaryProvider:
-          (config.perServiceEnabled && config.serviceScopes?.voiceRooms === 'YARO_RTC') ||
-          config.activeProvider === 'YARO_RTC'
+          (config.perServiceEnabled &&
+            (config.serviceScopes?.voiceRooms === 'YARO_RTC' || config.serviceScopes?.liveStreaming === 'YARO_RTC')) ||
+            config.activeProvider === 'YARO_RTC'
             ? 'YARO_RTC'
             : 'AGORA',
         backupProvider: config.agoraEnabled ? 'AGORA' : 'NONE',
@@ -85,7 +90,10 @@ export const getRtcProviderSettings = async (req: AuthRequest, res: Response) =>
       circuitBreaker: RtcProviderService.getCircuitSnapshot(env),
       liveStreamingSupport: {
         AGORA: true,
-        YARO_RTC: Boolean(process.env.YARO_RTC_LIVE_STREAMING_ENABLED === 'true'),
+        YARO_RTC: Boolean(
+          process.env.YARO_RTC_LIVE_STREAMING_ENABLED === 'true' ||
+            config.serviceScopes?.liveStreaming === 'YARO_RTC'
+        ),
       },
     };
 

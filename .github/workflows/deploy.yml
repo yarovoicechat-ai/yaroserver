@@ -16,6 +16,7 @@ on:
           - staged_activation
           - all_rooms_yaro_rtc
           - live_staged_host
+          - all_services_yaro_rtc
           - deploy
 
 concurrency:
@@ -143,6 +144,36 @@ jobs:
             sleep 5
             curl --fail --silent --show-error --retry 15 --retry-delay 2 --retry-connrefused --max-time 5 http://127.0.0.1:3101/health
             echo "LIVE_STAGED_HOST=OK backup=$BACKUP_ENV"
+
+  all_services_yaro_rtc:
+    name: Activate Global YARO_RTC for Voice Rooms & Live Streaming (Agora Backup Preserved)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'all_services_yaro_rtc'
+
+    steps:
+      - name: Remove Live Staged Pilot Restriction, Enable Global YARO_RTC Live & Reload yaro-backend
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          script_stop: true
+          script: |
+            set -eu
+            cd /root/apps/Yaro/YaroServer
+            BACKUP_ENV=".env.bak.$(date +%Y%m%d-%H%M%S)"
+            cp .env "$BACKUP_ENV"
+            chmod 600 "$BACKUP_ENV"
+            grep -vE '^(ASTITVA_RTC_LIVE_STAGED_HOST_IDS|YARO_RTC_LIVE_STREAMING_ENABLED)=' .env > .env.tmp
+            printf '\nYARO_RTC_LIVE_STREAMING_ENABLED=true\n' >> .env.tmp
+            chmod 600 .env.tmp
+            mv .env.tmp .env
+            node -e 'require("dotenv").config(); const m=require("mongoose"); const {RtcProviderConfig}=require("./dist/models/rtcProviderConfig.model"); (async()=>{ await m.connect(process.env.MONGODB_URI); await RtcProviderConfig.findOneAndUpdate({environment:"production"},{$set:{activeProvider:"AGORA",agoraEnabled:true,yaroRtcEnabled:false,perServiceEnabled:true,"serviceScopes.voiceRooms":"YARO_RTC","serviceScopes.liveStreaming":"YARO_RTC",lastSwitchReason:"Phase 4.19 rollout: Voice Rooms & Live Streaming on YARO_RTC, Agora emergency backup ready"}},{upsert:true,new:true}); const {RtcProviderService}=require("./dist/services/rtcProvider.service"); const hc=await RtcProviderService.runHealthCheck("ALL","production"); console.log("HEALTH_419=",JSON.stringify({yaro:hc.health?.yaroRtc?.status,sfu:hc.health?.yaroRtc?.sfuStatus,token:hc.health?.yaroRtc?.tokenServiceStatus,transport:hc.health?.yaroRtc?.transportTestStatus,agora:hc.health?.agora?.status})); await m.disconnect(); })();'
+            pm2 reload yaro-backend --update-env
+            sleep 5
+            curl --fail --silent --show-error --retry 15 --retry-delay 2 --retry-connrefused --max-time 5 http://127.0.0.1:3101/health
+            echo "ALL_SERVICES_YARO_RTC=OK backup=$BACKUP_ENV"
 
   deploy:
     name: Build, Test & Deploy YaroServer

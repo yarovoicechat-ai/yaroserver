@@ -543,15 +543,6 @@ export class RtcSessionService {
       'liveStreaming',
       existingSessionProvider
     );
-    if (
-      provider === 'YARO_RTC' &&
-      process.env.YARO_RTC_LIVE_STREAMING_ENABLED !== 'true' &&
-      stagedIds.length === 0
-    ) {
-      throw new RtcProviderDisabledError(
-        'Live Streaming is not supported on Yaro RTC in this environment.'
-      );
-    }
     return provider;
   }
 }

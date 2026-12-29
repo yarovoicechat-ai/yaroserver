@@ -858,5 +858,33 @@ test('21. Circuit breaker falls back to AGORA after 3 failures and recovers to Y
   assert.equal(await RtcProviderService.resolveProviderForSession('voiceRooms', null, 'production'), 'YARO_RTC');
 });
 
+test('22. Global Live Streaming resolves to YARO_RTC for any user and falls back to AGORA on circuit-breaker trip', async () => {
+  await RtcProviderService.resetCircuitBreaker('production');
+  (RtcProviderConfig as any).findOne = async () => ({
+    environment: 'production',
+    activeProvider: 'AGORA',
+    agoraEnabled: true,
+    yaroRtcEnabled: false,
+    perServiceEnabled: true,
+    serviceScopes: { voiceCalls: 'AGORA', videoCalls: 'AGORA', voiceRooms: 'YARO_RTC', liveStreaming: 'YARO_RTC' },
+    version: 1,
+  });
+
+  // Any non-pilot user gets YARO_RTC for new Live Streams
+  assert.equal(await RtcSessionService.assertLiveStreamingProvider(null, 'any_user_999'), 'YARO_RTC');
+  // Existing active AGORA stream stays on AGORA
+  assert.equal(await RtcSessionService.assertLiveStreamingProvider('AGORA', 'any_user_999'), 'AGORA');
+
+  // 3 failures trip circuit breaker -> automatic emergency Agora fallback for new streams
+  await RtcProviderService.recordYaroRtcFailure('live sfu 1', 'production');
+  await RtcProviderService.recordYaroRtcFailure('live sfu 2', 'production');
+  await RtcProviderService.recordYaroRtcFailure('live sfu 3', 'production');
+  assert.equal(await RtcSessionService.assertLiveStreamingProvider(null, 'any_user_999'), 'AGORA');
+
+  // Recovery restores YARO_RTC
+  await RtcProviderService.recordYaroRtcSuccess('production', 'Live SFU recovered');
+  assert.equal(await RtcSessionService.assertLiveStreamingProvider(null, 'any_user_999'), 'YARO_RTC');
+});
+
 
 

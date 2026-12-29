@@ -912,6 +912,11 @@ router.post(
       },
       { new: true }
     );
+    if (room) {
+      import('../services/rtcUsageAnalytics.service')
+        .then(({ RtcUsageAnalyticsService }) => RtcUsageAnalyticsService.endSession(`live_${room._id}`))
+        .catch(() => {});
+    }
     res
       .status(room ? 200 : 404)
       .json({
