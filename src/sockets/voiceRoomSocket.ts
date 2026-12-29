@@ -3049,6 +3049,13 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
       if (isExplicitLeave && targetUserId) {
         redis.del(`voice_room_join_event:${roomId}:${targetUserId}`).catch(() => {});
       }
+      if (roomId && targetUserId) {
+        import('../services/rtcUsageAnalytics.service')
+          .then(({ RtcUsageAnalyticsService }) =>
+            RtcUsageAnalyticsService.recordLeave({ sessionId: `vr_${roomId}`, userId: String(targetUserId) })
+          )
+          .catch(() => {});
+      }
 
 
       console.log(`[VoiceRoom] ${targetName} (${targetUserId}) left room ${roomId} - seats vacated: ${vacatedIndices.join(",")}`);
