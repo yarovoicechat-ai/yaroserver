@@ -96,6 +96,20 @@ async function credentials(room: any, userId: unknown) {
     3600,
     3600
   );
+  import('../services/rtcUsageAnalytics.service')
+    .then(({ RtcUsageAnalyticsService }) =>
+      RtcUsageAnalyticsService.recordJoin({
+        sessionType: 'liveStream',
+        sessionId: `live_${room._id}`,
+        roomId: String(room._id),
+        roomName: String(room.title || `live_${room._id}`),
+        hostUserId: String(room.host?._id || room.host || ''),
+        userId: String(userId),
+        role: isHost || isCoHost ? 'broadcaster' : 'viewer',
+        provider: room.rtcProvider === 'YARO_RTC' ? 'YARO_RTC' : 'AGORA',
+      })
+    )
+    .catch(() => {});
   return {
     appId: project.appId,
     channelName,

@@ -48,4 +48,14 @@ test('Usage Analytics: computeRecordMinutes accurately measures ended and active
     nowMs
   );
   assert.equal(activeMins, 2.5);
+
+  // 60-minute session with 10 participants = 600 participant-minutes
+  let totalParticipantMinutes = 0;
+  for (let i = 0; i < 10; i++) {
+    totalParticipantMinutes += RtcUsageAnalyticsService.computeRecordMinutes(
+      { durationSeconds: 3600, joinedAt: new Date(nowMs - 3600_000), status: 'ended' },
+      nowMs
+    );
+  }
+  assert.equal(totalParticipantMinutes, 600);
 });

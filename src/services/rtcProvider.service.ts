@@ -438,10 +438,18 @@ export class RtcProviderService {
               try { ws.close(); } catch { }
               resolve();
             };
-            const timeout = setTimeout(() => finish(false, 'SFU probe timeout'), 3500);
+            const timeout = setTimeout(() => finish(false, 'SFU probe timeout'), 5000);
+            let currentSessionId = '';
             const sendReq = (type: string, payload: Record<string, any>) => {
               const requestId = crypto.randomUUID();
-              ws.send(JSON.stringify({ type, requestId, payload }));
+              ws.send(JSON.stringify({
+                protocolVersion: 1,
+                type,
+                requestId,
+                sessionId: currentSessionId,
+                timestamp: Date.now(),
+                payload,
+              }));
               return requestId;
             };
             let joinReqId = '';
@@ -472,6 +480,7 @@ export class RtcProviderService {
                     finish(false, 'Missing rtpCapabilities');
                     return;
                   }
+                  currentSessionId = String(msg.sessionId || '');
                   trReqId = sendReq('rtc:transport:create', { direction: 'send' });
                 } else if (msg.requestId === trReqId) {
                   clearTimeout(timeout);
