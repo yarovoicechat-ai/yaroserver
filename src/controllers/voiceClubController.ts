@@ -86,6 +86,12 @@ import redis from '../configs/redisConfig';
 import bcrypt from 'bcryptjs';
 import { getIOOptional } from '../sockets';
 
+// Single-flight + L1 memory mirror to prevent cache stampedes under high concurrency
+const roomsBaseInFlight = new Map<string, Promise<any[]>>();
+const roomsBaseMemCache = new Map<string, { data: any[]; expiresAt: number }>();
+const ROOMS_BASE_MEM_TTL_MS = 5000;
+const ROOMS_BASE_REDIS_TTL_SEC = 15;
+
 const normalizeRoomId = (id: string): string => {
   const clean = String(id || '').trim();
   if (/^10000\d{3}$/.test(clean)) {
@@ -309,11 +315,56 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
         ...(matchingUserIds.length ? [{ ownerId: { $in: matchingUserIds } }] : []),
       ];
     }
-    const rooms = await Room.find(filter)
-      .populate('ownerId', 'userId name image avatar gender meethiId country uniqueId customDisplayId displayId storeInventory equippedCustomId roomLockExpiresAt')
-      .sort({ updatedAt: -1 })
-      .limit(Math.max(Number(limit) * 2, 100))
-      .lean();
+    const roomsCacheKey = !search
+      ? `cache:voice_rooms_base:${String(category || 'all')}:${String(country || 'all').toLowerCase()}:${Math.max(Number(limit) * 2, 100)}`
+      : null;
+    let rooms: any[] = [];
+    if (roomsCacheKey) {
+      const memHit = roomsBaseMemCache.get(roomsCacheKey);
+      if (memHit && memHit.expiresAt > Date.now()) {
+        rooms = memHit.data;
+      } else {
+        try {
+          const cachedRooms = await redis.get(roomsCacheKey);
+          if (cachedRooms) {
+            const parsed = JSON.parse(cachedRooms);
+            if (Array.isArray(parsed)) {
+              rooms = parsed;
+              roomsBaseMemCache.set(roomsCacheKey, { data: rooms, expiresAt: Date.now() + ROOMS_BASE_MEM_TTL_MS });
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    if (!rooms.length) {
+      const fetchRooms = () =>
+        Room.find(filter)
+          .populate('ownerId', 'userId name image avatar gender meethiId country uniqueId customDisplayId displayId storeInventory equippedCustomId roomLockExpiresAt')
+          .sort({ updatedAt: -1 })
+          .limit(Math.max(Number(limit) * 2, 100))
+          .lean();
+
+      if (roomsCacheKey) {
+        let inflight = roomsBaseInFlight.get(roomsCacheKey);
+        if (!inflight) {
+          inflight = fetchRooms()
+            .then((result) => {
+              if (result.length > 0) {
+                roomsBaseMemCache.set(roomsCacheKey, { data: result, expiresAt: Date.now() + ROOMS_BASE_MEM_TTL_MS });
+                redis.setex(roomsCacheKey, ROOMS_BASE_REDIS_TTL_SEC, JSON.stringify(result)).catch(() => {});
+              }
+              return result;
+            })
+            .finally(() => {
+              roomsBaseInFlight.delete(roomsCacheKey);
+            });
+          roomsBaseInFlight.set(roomsCacheKey, inflight);
+        }
+        rooms = await inflight;
+      } else {
+        rooms = await fetchRooms();
+      }
+    }
 
     // Query Redis for live room states
     const roomKeys = rooms.map((r: any) => `voice_room:${normalizeRoomId(r.channelName)}`);
@@ -325,6 +376,11 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
     } catch (e) {
       console.warn('[getAllActiveVoiceRooms] Redis mget warning:', e);
     }
+
+    const roomStateById = new Map<string, string | null>();
+    rooms.forEach((orig: any, idx: number) => {
+      roomStateById.set(String(orig._id), redisStates[idx] ?? null);
+    });
 
     const formattedRooms: any[] = [];
     const seenOwnerIds = new Set<string>();
@@ -345,7 +401,6 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
       if (ownerObjId && mutualBlockedOwnerIds.has(ownerObjId)) {
         return;
       }
-      const originalIdx = rooms.findIndex((orig: any) => String(orig._id) === String(r._id));
       let onlineCount = 0;
       const participantAvatars: string[] = [];
       const seenAvatarUrls = new Set<string>();
@@ -355,7 +410,7 @@ export const getAllActiveVoiceRooms = async (req: Request, res: Response) => {
         seenAvatarUrls.add(url);
         participantAvatars.push(url);
       };
-      const rawState = originalIdx >= 0 ? redisStates[originalIdx] : null;
+      const rawState = roomStateById.get(String(r._id)) ?? null;
       if (rawState) {
         try {
           const parsed = JSON.parse(rawState);

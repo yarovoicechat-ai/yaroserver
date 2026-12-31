@@ -70,8 +70,8 @@ export const connectDB = async (): Promise<typeof mongoose> => {
   registerConnectionListeners();
 
   connectionPromise = mongoose.connect(process.env.MONGODB_URI as string, {
-    maxPoolSize: 50,
-    minPoolSize: 10,
+    maxPoolSize: Number(process.env.MONGO_MAX_POOL_SIZE || 25),
+    minPoolSize: Number(process.env.MONGO_MIN_POOL_SIZE || 5),
     serverSelectionTimeoutMS: 5000,
     socketTimeoutMS: 45000,
   }).then(async (client) => {

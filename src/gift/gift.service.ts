@@ -1,7 +1,22 @@
 import { effectiveEconomy, getVersion } from '../economy/service';
 import { sendVersionedRoomGift } from '../economy/giftAdapter';
 import mongoose, { Types } from 'mongoose';
+import redis from '../configs/redisConfig';
 import { Gift, GiftCategory, GiftTransaction } from './gift.model';
+
+// Short L1 + Redis cache for read-heavy gift catalog (invalidated on admin mutations)
+const GIFT_CACHE_REDIS_TTL_SEC = 60;
+const GIFT_CACHE_MEM_TTL_MS = 15000;
+const giftMemCache = new Map<string, { data: any; expiresAt: number }>();
+const giftInFlight = new Map<string, Promise<any>>();
+
+const invalidateGiftCache = () => {
+  giftMemCache.clear();
+  try {
+    redis.del('cache:gift_categories').catch(() => {});
+    redis.del('cache:gifts:all:all:any').catch(() => {});
+  } catch (_) {}
+};
 import { User } from '../models/user.model';
 import { CoinsTransaction } from '../models/spentCoinModel';
 import { TransactionType } from '../constants/user';
@@ -298,75 +313,154 @@ export class GiftService {
   }
 
   /**
-   * Fetch categories with automatic fallback seed if empty.
+   * Fetch categories with automatic fallback seed if empty (cached via L1 + Redis + single-flight).
    */
   static async getCategories() {
-    await this.createCategory({ name: 'Popular', slug: 'popular', icon: '??', sortOrder: 0 });
-    const names = await Gift.distinct('category', { isActive: true });
-    const known = await GiftCategory.find().select('name').lean();
-    const knownNames = new Set(known.map(category => category.name.toLowerCase()));
-    await Promise.all(names.filter(name => typeof name === 'string' && name.trim() && !knownNames.has(name.toLowerCase()))
-      .map(name => this.createCategory({ name })));
-    let categories = await GiftCategory.find({ isActive: true }).sort({ sortOrder: 1, name: 1 }).lean();
-    if (!categories || categories.length === 0) {
-      await this.seedInitialCatalog();
-      categories = await GiftCategory.find({ isActive: true }).sort({ sortOrder: 1, name: 1 }).lean();
+    const cacheKey = 'cache:gift_categories';
+    const memHit = giftMemCache.get(cacheKey);
+    if (memHit && memHit.expiresAt > Date.now()) {
+      return memHit.data;
     }
-    return categories;
+    try {
+      const cached = await redis.get(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          giftMemCache.set(cacheKey, { data: parsed, expiresAt: Date.now() + GIFT_CACHE_MEM_TTL_MS });
+          return parsed;
+        }
+      }
+    } catch (_) {}
+
+    let inflight = giftInFlight.get(cacheKey);
+    if (!inflight) {
+      inflight = (async () => {
+        await this.createCategory({ name: 'Popular', slug: 'popular', icon: '??', sortOrder: 0 });
+        const [names, known] = await Promise.all([
+          Gift.distinct('category', { isActive: true }),
+          GiftCategory.find().select('name').lean(),
+        ]);
+        const knownNames = new Set(known.map((category) => category.name.toLowerCase()));
+        const missing = names.filter((name) => typeof name === 'string' && name.trim() && !knownNames.has(name.toLowerCase()));
+        if (missing.length > 0) {
+          await Promise.all(missing.map((name) => this.createCategory({ name })));
+        }
+        let categories = await GiftCategory.find({ isActive: true }).sort({ sortOrder: 1, name: 1 }).lean();
+        if (!categories || categories.length === 0) {
+          await this.seedInitialCatalog();
+          categories = await GiftCategory.find({ isActive: true }).sort({ sortOrder: 1, name: 1 }).lean();
+        }
+        if (categories.length > 0) {
+          giftMemCache.set(cacheKey, { data: categories, expiresAt: Date.now() + GIFT_CACHE_MEM_TTL_MS });
+          redis.setex(cacheKey, GIFT_CACHE_REDIS_TTL_SEC, JSON.stringify(categories)).catch(() => {});
+        }
+        return categories;
+      })().finally(() => {
+        giftInFlight.delete(cacheKey);
+      });
+      giftInFlight.set(cacheKey, inflight);
+    }
+    return inflight;
   }
 
   /**
-   * Fetch active gifts with optional category, search, and rarity filtering.
+   * Fetch active gifts with optional category, search, and rarity filtering (cached for standard client queries).
    */
   static async getGifts(filter: GiftFilterQuery = {}) {
-    const now = new Date();
-    const query: any = {};
+    const includeInactive = String(filter.includeInactive) === 'true';
+    const isCacheable = !includeInactive && !filter.categoryId;
+    const cacheKey = isCacheable
+      ? `cache:gifts:${String(filter.category || 'all').toLowerCase()}:${String(filter.rarity || 'all').toLowerCase()}:${filter.isVipOnly === undefined ? 'any' : String(filter.isVipOnly)}`
+      : null;
 
-    if (String(filter.includeInactive) !== 'true') {
-      query.isActive = true;
-      query.$and = [
-        { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
-        { $or: [{ endsAt: null }, { endsAt: { $gte: now } }] },
-      ];
-    }
-
-    if (filter.categoryId && Types.ObjectId.isValid(String(filter.categoryId))) {
-      query.categoryId = filter.categoryId;
-    } else if (filter.category && filter.category.toLowerCase() !== 'all') {
-      const cat = await GiftCategory.findOne({
-        $or: [
-          { slug: filter.category.toLowerCase() },
-          { name: new RegExp(`^${filter.category}$`, 'i') },
-        ],
-      }).lean();
-      if (cat) {
-        query.$or = [{ categoryId: cat._id }, { category: new RegExp(`^${filter.category}$`, 'i') }];
-      } else {
-        query.category = new RegExp(`^${filter.category}$`, 'i');
+    if (cacheKey) {
+      const memHit = giftMemCache.get(cacheKey);
+      if (memHit && memHit.expiresAt > Date.now()) {
+        return memHit.data;
       }
+      try {
+        const cached = await redis.get(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            giftMemCache.set(cacheKey, { data: parsed, expiresAt: Date.now() + GIFT_CACHE_MEM_TTL_MS });
+            return parsed;
+          }
+        }
+      } catch (_) {}
     }
 
-    if (filter.rarity) {
-      query.rarity = filter.rarity;
+    const fetchGiftsFromDb = async () => {
+      const now = new Date();
+      const query: any = {};
+
+      if (!includeInactive) {
+        query.isActive = true;
+        query.$and = [
+          { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
+          { $or: [{ endsAt: null }, { endsAt: { $gte: now } }] },
+        ];
+      }
+
+      if (filter.categoryId && Types.ObjectId.isValid(String(filter.categoryId))) {
+        query.categoryId = filter.categoryId;
+      } else if (filter.category && filter.category.toLowerCase() !== 'all') {
+        const cat = await GiftCategory.findOne({
+          $or: [
+            { slug: filter.category.toLowerCase() },
+            { name: new RegExp(`^${filter.category}$`, 'i') },
+          ],
+        }).lean();
+        if (cat) {
+          query.$or = [{ categoryId: cat._id }, { category: new RegExp(`^${filter.category}$`, 'i') }];
+        } else {
+          query.category = new RegExp(`^${filter.category}$`, 'i');
+        }
+      }
+
+      if (filter.rarity) {
+        query.rarity = filter.rarity;
+      }
+
+      if (filter.isVipOnly !== undefined) {
+        query.isVipOnly = String(filter.isVipOnly) === 'true';
+      }
+
+      let gifts = await Gift.find(query).sort({ sortOrder: 1, price: 1, cost: 1 }).lean();
+
+      if ((!gifts || gifts.length === 0) && (!filter.category || filter.category.toLowerCase() === 'all')) {
+        await this.seedInitialCatalog();
+        gifts = await Gift.find(query).sort({ sortOrder: 1, price: 1, cost: 1 }).lean();
+      }
+
+      return gifts.map((g) => ({
+        ...g,
+        price: g.price !== undefined ? g.price : g.cost,
+        cost: g.cost !== undefined ? g.cost : g.price,
+        currency: 'diamonds',
+      }));
+    };
+
+    if (!cacheKey) {
+      return fetchGiftsFromDb();
     }
 
-    if (filter.isVipOnly !== undefined) {
-      query.isVipOnly = String(filter.isVipOnly) === 'true';
+    let inflight = giftInFlight.get(cacheKey);
+    if (!inflight) {
+      inflight = fetchGiftsFromDb()
+        .then((mapped) => {
+          if (mapped.length > 0) {
+            giftMemCache.set(cacheKey, { data: mapped, expiresAt: Date.now() + GIFT_CACHE_MEM_TTL_MS });
+            redis.setex(cacheKey, GIFT_CACHE_REDIS_TTL_SEC, JSON.stringify(mapped)).catch(() => {});
+          }
+          return mapped;
+        })
+        .finally(() => {
+          giftInFlight.delete(cacheKey);
+        });
+      giftInFlight.set(cacheKey, inflight);
     }
-
-    let gifts = await Gift.find(query).sort({ sortOrder: 1, price: 1, cost: 1 }).lean();
-
-    if ((!gifts || gifts.length === 0) && (!filter.category || filter.category.toLowerCase() === 'all')) {
-      await this.seedInitialCatalog();
-      gifts = await Gift.find(query).sort({ sortOrder: 1, price: 1, cost: 1 }).lean();
-    }
-
-    return gifts.map((g) => ({
-      ...g,
-      price: g.price !== undefined ? g.price : g.cost,
-      cost: g.cost !== undefined ? g.cost : g.price,
-      currency: 'diamonds',
-    }));
+    return inflight;
   }
 
   /**
@@ -460,25 +554,33 @@ export class GiftService {
       throw new Error('Please select at least one gift recipient');
     }
 
-    const receivers: any[] = [];
-    for (const rawId of targetReceiverIds) {
-      let rec: any = null;
-      if (Types.ObjectId.isValid(rawId)) {
-        rec = await User.findById(rawId).select('_id userId name image avatar coins diamonds').lean();
-      }
-      if (!rec) {
-        const num = Number(rawId);
-        rec = await User.findOne({
-          $or: [
-            ...(isNaN(num) ? [] : [{ userId: num }]),
-            { meethiId: String(rawId) },
-          ],
-        }).select('_id userId name image avatar coins diamonds').lean();
-      }
-      if (rec) {
-        receivers.push(rec);
-      }
+    const validObjectIds = targetReceiverIds.filter((rawId) => Types.ObjectId.isValid(rawId));
+    const fallbackIds = targetReceiverIds.filter((rawId) => !Types.ObjectId.isValid(rawId));
+    const [foundByObjectId, foundByFallback] = await Promise.all([
+      validObjectIds.length > 0
+        ? User.find({ _id: { $in: validObjectIds } })
+            .select('_id userId name image avatar coins diamonds')
+            .lean()
+        : Promise.resolve([]),
+      fallbackIds.length > 0
+        ? User.find({
+            $or: fallbackIds.flatMap((rawId) => {
+              const num = Number(rawId);
+              return [
+                ...(isNaN(num) ? [] : [{ userId: num }]),
+                { meethiId: String(rawId) },
+              ];
+            }),
+          })
+            .select('_id userId name image avatar coins diamonds')
+            .lean()
+        : Promise.resolve([]),
+    ]);
+    const recMap = new Map<string, any>();
+    for (const r of [...foundByObjectId, ...foundByFallback]) {
+      recMap.set(String((r as any)._id), r);
     }
+    const receivers: any[] = Array.from(recMap.values());
 
     if (receivers.length === 0) {
       throw new Error('Selected recipients could not be found');
@@ -546,29 +648,29 @@ export class GiftService {
     const totalHostEarnings = perReceiverEarning * receivers.length;
     const platformCommission = Math.max(0, totalDiamonds - totalHostEarnings);
 
-    const receiverBalances: Array<{ userId: string; diamonds: number; coins?: number; beans?: number }> = [];
-    for (const rec of receivers) {
-      if (perReceiverEarning > 0) {
-        const updatedRec = await User.findByIdAndUpdate(
-          rec._id,
-          { $inc: { coins: perReceiverEarning } },
-          { new: true }
-        ).select('_id coins diamonds').lean();
-        receiverBalances.push({
-          userId: String(rec._id),
-          coins: Number((updatedRec as any)?.diamonds ?? 0),
-          beans: Number((updatedRec as any)?.coins ?? 0),
-          diamonds: Number((updatedRec as any)?.diamonds ?? 0),
-        });
-      } else {
-        receiverBalances.push({
+    const receiverBalances: Array<{ userId: string; diamonds: number; coins?: number; beans?: number }> = await Promise.all(
+      receivers.map(async (rec) => {
+        if (perReceiverEarning > 0) {
+          const updatedRec = await User.findByIdAndUpdate(
+            rec._id,
+            { $inc: { coins: perReceiverEarning } },
+            { new: true }
+          ).select('_id coins diamonds').lean();
+          return {
+            userId: String(rec._id),
+            coins: Number((updatedRec as any)?.diamonds ?? 0),
+            beans: Number((updatedRec as any)?.coins ?? 0),
+            diamonds: Number((updatedRec as any)?.diamonds ?? 0),
+          };
+        }
+        return {
           userId: String(rec._id),
           coins: Number(rec.diamonds ?? 0),
           beans: Number(rec.coins ?? 0),
           diamonds: Number(rec.diamonds ?? 0),
-        });
-      }
-    }
+        };
+      })
+    );
 
     // 9. Record Gift Transaction with Unique RequestId
     let transactionDoc: any;
@@ -621,96 +723,7 @@ export class GiftService {
       throw createErr;
     }
 
-    // Optional legacy transaction log
-    await notifyPKGift(pkMeta).catch(error => console.warn('[RoomPK] Gift score notification:', error?.message));
-    if (roomId && totalDiamonds > 0) {
-      await recordRoomEventGiftSending(String(roomId), String(sender._id), totalDiamonds).catch((error) =>
-        console.warn('[RoomEvent] Gift sending track warning:', error?.message)
-      );
-    }
-    if (totalDiamonds > 0 && Array.isArray(receivers) && receivers.length > 0) {
-      const perReceiverSpent = Math.floor(totalDiamonds / receivers.length) || totalDiamonds;
-      for (const rec of receivers) {
-        await recordRelationshipGiftExp(
-          String(sender._id),
-          String(rec._id),
-          gift,
-          perReceiverSpent,
-          roomId ? String(roomId) : undefined
-        ).catch((error) =>
-          console.warn('[Relationship] Gift EXP track warning:', error?.message)
-        );
-      }
-    }
-    try {
-      await CoinsTransaction.create({
-        userId: sender._id,
-        hostId: receivers[0]._id,
-        type: TransactionType.GIFT_SENT || 'gift_sent',
-        coinsSpent: totalDiamonds,
-        diamondsEarned: perReceiverEarning,
-        callStatus: 'completed',
-        callDuration: 0,
-      });
-    } catch (logErr) {
-      console.warn('[GiftService] CoinsTransaction log error:', logErr);
-    }
-
-    // Award Wealth EXP to Sender & Charm EXP to Receivers
-    try {
-      await LevelService.addWealthExp(
-        String(sender._id),
-        totalDiamonds,
-        'send_gift',
-        String(transactionDoc?._id || requestId)
-      );
-
-      for (const rec of receivers) {
-        await LevelService.addCharmExp(
-          String(rec._id),
-          perReceiverCost,
-          'receive_gift',
-          String(transactionDoc?._id || requestId)
-        );
-      }
-    } catch (levelErr: any) {
-      console.warn('[GiftService] Level EXP award error:', levelErr?.message);
-    }
-
-    // Record Room Tasks, Room Support Progress, Daily/Weekly/Monthly Contributions, and Fan Club EXP
-    if (roomId) {
-      try {
-        await RoomTaskService.recordGiftActivity(
-          String(roomId),
-          String(sender._id),
-          receivers.map((r) => String(r._id)),
-          totalDiamonds
-        );
-      } catch (taskErr: any) {
-        console.warn('[GiftService] Room task activity recording error:', taskErr?.message);
-      }
-
-      try {
-        await RoomContributionService.recordContribution(
-          String(roomId),
-          String(sender._id),
-          totalDiamonds
-        );
-      } catch (contribErr: any) {
-        console.warn('[GiftService] Room contribution recording error:', contribErr?.message);
-      }
-    }
-
-    if (totalDiamonds > 0) {
-      creditFamilyContribution(
-        [String(sender._id), ...receivers.map((r) => String(r._id))],
-        totalDiamonds
-      ).catch((famErr: any) => {
-        console.warn('[GiftService] Family contribution recording error:', famErr?.message);
-      });
-    }
-
-    // 10. Real-time Socket Broadcast
+    // 10. Real-time Socket Broadcast immediately after financial commit
     const payload = {
       transactionId: String(transactionDoc._id),
       requestId,
@@ -760,6 +773,76 @@ export class GiftService {
     };
 
     broadcastGiftSuccess({ ...payload, transaction: transactionDoc });
+
+    // Non-blocking secondary analytics, XP, and social side effects
+    const sideEffects: Promise<any>[] = [
+      notifyPKGift(pkMeta).catch((error) => console.warn('[RoomPK] Gift score notification:', error?.message)),
+      CoinsTransaction.create({
+        userId: sender._id,
+        hostId: receivers[0]._id,
+        type: TransactionType.GIFT_SENT || 'gift_sent',
+        coinsSpent: totalDiamonds,
+        diamondsEarned: perReceiverEarning,
+        callStatus: 'completed',
+        callDuration: 0,
+      }).catch((logErr) => console.warn('[GiftService] CoinsTransaction log error:', logErr)),
+      LevelService.addWealthExp(
+        String(sender._id),
+        totalDiamonds,
+        'send_gift',
+        String(transactionDoc?._id || requestId)
+      ).catch((levelErr: any) => console.warn('[GiftService] Wealth EXP award error:', levelErr?.message)),
+      ...receivers.map((rec) =>
+        LevelService.addCharmExp(
+          String(rec._id),
+          perReceiverCost,
+          'receive_gift',
+          String(transactionDoc?._id || requestId)
+        ).catch((levelErr: any) => console.warn('[GiftService] Charm EXP award error:', levelErr?.message))
+      ),
+    ];
+
+    if (roomId && totalDiamonds > 0) {
+      sideEffects.push(
+        recordRoomEventGiftSending(String(roomId), String(sender._id), totalDiamonds).catch((error) =>
+          console.warn('[RoomEvent] Gift sending track warning:', error?.message)
+        ),
+        RoomTaskService.recordGiftActivity(
+          String(roomId),
+          String(sender._id),
+          receivers.map((r) => String(r._id)),
+          totalDiamonds
+        ).catch((taskErr: any) => console.warn('[GiftService] Room task activity recording error:', taskErr?.message)),
+        RoomContributionService.recordContribution(
+          String(roomId),
+          String(sender._id),
+          totalDiamonds
+        ).catch((contribErr: any) => console.warn('[GiftService] Room contribution recording error:', contribErr?.message))
+      );
+    }
+
+    if (totalDiamonds > 0 && Array.isArray(receivers) && receivers.length > 0) {
+      const perReceiverSpent = Math.floor(totalDiamonds / receivers.length) || totalDiamonds;
+      for (const rec of receivers) {
+        sideEffects.push(
+          recordRelationshipGiftExp(
+            String(sender._id),
+            String(rec._id),
+            gift,
+            perReceiverSpent,
+            roomId ? String(roomId) : undefined
+          ).catch((error) => console.warn('[Relationship] Gift EXP track warning:', error?.message))
+        );
+      }
+      sideEffects.push(
+        creditFamilyContribution(
+          [String(sender._id), ...receivers.map((r) => String(r._id))],
+          totalDiamonds
+        ).catch((famErr: any) => console.warn('[GiftService] Family contribution recording error:', famErr?.message))
+      );
+    }
+
+    void Promise.allSettled(sideEffects);
 
     return {
       success: true,
@@ -936,30 +1019,44 @@ export class GiftService {
   }
 
   static async adminCreateGift(dto: CreateGiftDTO) {
-    return this.createGift(dto);
+    const res = await this.createGift(dto);
+    invalidateGiftCache();
+    return res;
   }
 
   static async adminUpdateGift(id: string, dto: UpdateGiftDTO) {
-    return this.updateGift(id, dto);
+    const res = await this.updateGift(id, dto);
+    invalidateGiftCache();
+    return res;
   }
 
   static async adminDeleteGift(id: string) {
-    return this.deleteGift(id);
+    const res = await this.deleteGift(id);
+    invalidateGiftCache();
+    return res;
   }
 
   static async adminToggleGiftActive(id: string, active?: boolean) {
-    return this.toggleGiftStatus(id, active);
+    const res = await this.toggleGiftStatus(id, active);
+    invalidateGiftCache();
+    return res;
   }
 
   static async adminCreateCategory(dto: CreateCategoryDTO) {
-    return this.createCategory(dto);
+    const res = await this.createCategory(dto);
+    invalidateGiftCache();
+    return res;
   }
 
   static async adminUpdateCategory(id: string, dto: UpdateCategoryDTO) {
-    return this.updateCategory(id, dto);
+    const res = await this.updateCategory(id, dto);
+    invalidateGiftCache();
+    return res;
   }
 
   static async adminDeleteCategory(id: string) {
-    return this.deleteCategory(id);
+    const res = await this.deleteCategory(id);
+    invalidateGiftCache();
+    return res;
   }
 }

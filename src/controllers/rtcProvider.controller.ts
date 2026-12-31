@@ -92,7 +92,7 @@ export const getRtcProviderSettings = async (req: AuthRequest, res: Response) =>
         AGORA: true,
         YARO_RTC: Boolean(
           process.env.YARO_RTC_LIVE_STREAMING_ENABLED === 'true' ||
-            config.serviceScopes?.liveStreaming === 'YARO_RTC'
+          config.serviceScopes?.liveStreaming === 'YARO_RTC'
         ),
       },
     };

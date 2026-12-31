@@ -478,27 +478,35 @@ const startServer = async (): Promise<void> => {
 
   try {
     await initializeDatabase();
-    GiftService.seedInitialCatalog().catch((e: any) => console.warn('[Gift] Seed warning:', e?.message));
-    VipService.seedInitialCatalog().catch((e: any) => console.warn('[VIP] Seed warning:', e?.message));
-    startChatWorker();
-    startStaleHostCleanupJob();
-    startGreedyKingFinancialJobs();
-    const { startBanScheduler } = await import("./services/banScheduler");
-    startBanScheduler();
-    const { RtcCapacityMonitorService } = await import("./services/rtcCapacityMonitor.service");
-    const rtcMonitorInterval = setInterval(() => {
-      RtcCapacityMonitorService.evaluateAndPersist("production").catch(() => {});
-    }, 60_000);
-    rtcMonitorInterval.unref?.();
+    const isPrimaryWorker = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
+    if (isPrimaryWorker) {
+      GiftService.seedInitialCatalog().catch((e: any) => console.warn('[Gift] Seed warning:', e?.message));
+      VipService.seedInitialCatalog().catch((e: any) => console.warn('[VIP] Seed warning:', e?.message));
+      startChatWorker();
+      startStaleHostCleanupJob();
+      startGreedyKingFinancialJobs();
+      const { startBanScheduler } = await import("./services/banScheduler");
+      startBanScheduler();
+      const { RtcCapacityMonitorService } = await import("./services/rtcCapacityMonitor.service");
+      const rtcMonitorInterval = setInterval(() => {
+        RtcCapacityMonitorService.evaluateAndPersist("production").catch(() => {});
+      }, 60_000);
+      rtcMonitorInterval.unref?.();
+    } else {
+      console.info(`[INFO] Worker ${process.env.NODE_APP_INSTANCE} running in HTTP/Socket-only mode (background jobs on worker 0).`);
+    }
   } catch (error) {
     console.warn(`[WARN] Initial database connection failed: ${sanitizeMongoError(error)}. Retrying in background...`);
     const retryInterval = setInterval(async () => {
       try {
         await initializeDatabase();
         clearInterval(retryInterval);
-        startChatWorker();
-        startStaleHostCleanupJob();
-        startGreedyKingFinancialJobs();
+        const isPrimaryWorker = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
+        if (isPrimaryWorker) {
+          startChatWorker();
+          startStaleHostCleanupJob();
+          startGreedyKingFinancialJobs();
+        }
         console.info("[INFO] Database connected on retry!");
       } catch (_) {}
     }, 10000);
