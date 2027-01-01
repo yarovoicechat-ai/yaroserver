@@ -135,7 +135,11 @@ export async function processRoomGift(input: { key: string; sender: string; rece
   ];
   const allocations = [];
   for (const receiver of input.receivers) {
-    if (receiver.id === input.sender) throw new Error('Self-gifting cannot generate withdrawable Beans');
+    if (receiver.id === input.sender) {
+      // Allow self-gifting for animation/celebration without minting withdrawable Beans or agency commission.
+      allocations.push({ host: receiver.id, baseBeans: 0, instant: 0, salaryReserve: 0, agency: 0, platform: 0, isSelfGift: true });
+      continue;
+    }
     const allocation = giftAllocation(input.unitsPerReceiver, pinned.rules, receiver.agency ? receiver.agencyBps ?? pinned.rules.gift.agencyMaxBps : 0);
     allocations.push({ host: receiver.id, ...allocation });
     const monthKey = `${receiver.id}:${month}:${pinned.version}`;
