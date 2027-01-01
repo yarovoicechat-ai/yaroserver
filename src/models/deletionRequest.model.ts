@@ -2,6 +2,10 @@ import mongoose, { Schema, Document } from "mongoose";
 
 export interface IDeletionRequest extends Document {
   userId: mongoose.Types.ObjectId;
+  ticketId?: string;
+  source?: 'in_app' | 'web';
+  verificationMethod?: 'email_otp' | 'phone_otp' | 'in_app_auth' | 'manual_review';
+  contactEmail?: string;
   yaroId?: string;
   meethiId?: string;
   name: string;
@@ -23,6 +27,14 @@ export interface IDeletionRequest extends Document {
 const deletionRequestSchema = new Schema<IDeletionRequest>(
   {
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    ticketId: { type: String, required: false, unique: true, sparse: true, index: true },
+    source: { type: String, enum: ['in_app', 'web'], default: 'in_app' },
+    verificationMethod: {
+      type: String,
+      enum: ['email_otp', 'phone_otp', 'in_app_auth', 'manual_review'],
+      default: 'in_app_auth',
+    },
+    contactEmail: { type: String, required: false },
     yaroId: { type: String, required: false },
     meethiId: { type: String, required: false },
     name: { type: String, required: true },

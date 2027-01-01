@@ -17,6 +17,10 @@ import { IdentityResolverService } from '../services/identityResolver.service';
 import { generateSecureHash, } from '../utils/passwordHelper';
 import { generateUniqueId } from '../utils/generator';
 import { submitApplication } from '../controllers/recruitmentController';
+import crypto from 'crypto';
+import rateLimit from 'express-rate-limit';
+import redis from '../configs/redisConfig';
+import { sendOtpForEmailVerification } from '../utils/otp';
 
 const router = express.Router();
 
@@ -490,59 +494,249 @@ router.get('/verify-code/:code', async (req: Request, res: Response) => {
 });
 
 // ============ Public Account Deletion Request (Google Play Compliance) ============
-router.post('/delete-account-request', async (req: Request, res: Response) => {
+const deletionOtpRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 6,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: 'Too many verification code requests. Please try again in 15 minutes.' },
+});
+
+const deletionSubmitRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: 'Too many deletion requests. Please wait and try again later.' },
+});
+
+const deletionStatusRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: 'Too many status lookup attempts. Please try again later.' },
+});
+
+const hashDeletionOtp = (otp: string, email: string, userId: string): string =>
+    crypto.createHash('sha256').update(`${otp}:${email.toLowerCase()}:${userId}`).digest('hex');
+
+const findUserForDeletion = async (identifier: string, idType?: string) => {
+    const cleanId = String(identifier || '').trim();
+    if (!cleanId) return null;
+    if (idType === 'email' || cleanId.includes('@')) {
+        return User.findOne({
+            email: new RegExp(`^${cleanId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+            isDeleted: { $ne: true },
+        });
+    }
+    if (idType === 'phone' || cleanId.startsWith('+') || (/^\d{10,13}$/.test(cleanId) && cleanId.length >= 10)) {
+        const phoneDigits = cleanId.replace(/\D/g, '');
+        if (phoneDigits.length < 10) return null;
+        return User.findOne({
+            isDeleted: { $ne: true },
+            $or: [
+                { phoneNumber: cleanId },
+                { phoneNumber: { $regex: `${phoneDigits.slice(-10)}$` } },
+            ],
+        });
+    }
+    return User.findOne({
+        isDeleted: { $ne: true },
+        $or: [{ userId: cleanId }, { meethiId: cleanId }],
+    });
+};
+
+const generateDeletionTicketId = (): string => {
+    const year = new Date().getFullYear();
+    const randomPart = crypto.randomInt(100000, 999999);
+    return `YARO-DEL-${year}-${randomPart}`;
+};
+
+const maskIdentifier = (val?: string): string => {
+    const clean = String(val || '').trim();
+    if (!clean) return '—';
+    if (clean.length <= 4) return '****';
+    return `${clean.slice(0, 2)}${'*'.repeat(Math.max(2, clean.length - 4))}${clean.slice(-2)}`;
+};
+
+// Step 1: Send 6-digit OTP to the account's registered email address.
+// Uses constant generic response to prevent account enumeration.
+router.post('/delete-account-request/send-otp', deletionOtpRateLimiter, async (req: Request, res: Response) => {
     try {
-        const { identifier, idType, userRole, reason, detailedNotes } = req.body || {};
-        if (!identifier) {
-            return sendResponse(res, 400, false, 'Account identifier is required');
+        const { identifier, idType, email } = req.body || {};
+        const cleanId = String(identifier || '').trim();
+        const cleanEmail = String(email || '').trim().toLowerCase();
+
+        if (!cleanId || !cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            return sendResponse(res, 400, false, 'Please provide your Yaro User ID (or registered mobile number) and a valid registered email address.');
         }
 
-        const cleanId = String(identifier).trim();
-        let query: any = {};
+        const user: any = await findUserForDeletion(cleanId, idType);
+        const userEmail = String(user?.email || '').trim().toLowerCase();
 
-        if (idType === 'phone' || cleanId.startsWith('+') || (/^\d{10,13}$/.test(cleanId) && cleanId.length >= 10)) {
-            const phoneDigits = cleanId.replace(/\D/g, '');
-            query = {
-                $or: [
-                    { phoneNumber: cleanId },
-                    { phoneNumber: { $regex: phoneDigits.slice(-10) } }
-                ]
-            };
-        } else {
-            query = {
-                $or: [
-                    { userId: cleanId },
-                    { meethiId: cleanId }
-                ]
-            };
+        // Only send OTP if the account exists AND the submitted email exactly matches the account's registered email.
+        if (user && userEmail && userEmail === cleanEmail) {
+            const otp = String(crypto.randomInt(100000, 999999));
+            const otpHash = hashDeletionOtp(otp, cleanEmail, String(user._id));
+            const redisKey = `del_otp:${String(user._id)}`;
+            await redis.set(redisKey, JSON.stringify({ hash: otpHash, email: cleanEmail, attempts: 0 }), 'EX', 600);
+            await sendOtpForEmailVerification(cleanEmail, otp);
         }
 
-        const user = await User.findOne(query);
+        return sendResponse(
+            res,
+            200,
+            true,
+            'If an active Yaro account matches these details, a 6-digit verification code has been sent to the registered email address (valid for 10 minutes).'
+        );
+    } catch (error: any) {
+        await Logger('publicDeleteAccountSendOtp', error);
+        return sendResponse(res, 500, false, 'Unable to process verification request right now. Please try again later.');
+    }
+});
+
+// Step 2: Verify OTP & submit genuine account deletion request to admin review queue.
+router.post('/delete-account-request', deletionSubmitRateLimiter, async (req: Request, res: Response) => {
+    try {
+        const { identifier, idType, email, otp, userRole, reason, detailedNotes, consent } = req.body || {};
+        const cleanId = String(identifier || '').trim();
+        const cleanEmail = String(email || '').trim().toLowerCase();
+        const cleanOtp = String(otp || '').trim();
+
+        if (!cleanId || !cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            return sendResponse(res, 400, false, 'Account identifier and registered email address are required.');
+        }
+        if (!/^\d{6}$/.test(cleanOtp)) {
+            return sendResponse(res, 400, false, 'Please enter the 6-digit verification code sent to your registered email.');
+        }
+        if (!consent) {
+            return sendResponse(res, 400, false, 'Please confirm that you understand account deletion is permanent and irreversible.');
+        }
+
+        const user: any = await findUserForDeletion(cleanId, idType);
+        if (!user) {
+            return sendResponse(res, 400, false, 'Invalid verification code or account details. Please check your information and try again.');
+        }
+
+        const userEmail = String(user.email || '').trim().toLowerCase();
+        if (!userEmail || userEmail !== cleanEmail) {
+            return sendResponse(res, 400, false, 'Invalid verification code or account details. Please check your information and try again.');
+        }
+
+        const redisKey = `del_otp:${String(user._id)}`;
+        const storedRaw = await redis.get(redisKey);
+        if (!storedRaw) {
+            return sendResponse(res, 400, false, 'Verification code has expired or was not requested. Please request a new code.');
+        }
+
+        const stored = JSON.parse(storedRaw) as { hash: string; email: string; attempts: number };
+        if (stored.attempts >= 5) {
+            await redis.del(redisKey);
+            return sendResponse(res, 429, false, 'Too many invalid verification attempts. Please request a new code.');
+        }
+
+        const expectedHash = hashDeletionOtp(cleanOtp, cleanEmail, String(user._id));
+        const matches =
+            stored.email === cleanEmail &&
+            expectedHash.length === String(stored.hash || '').length &&
+            crypto.timingSafeEqual(Buffer.from(expectedHash, 'hex'), Buffer.from(String(stored.hash), 'hex'));
+
+        if (!matches) {
+            stored.attempts += 1;
+            const ttl = await redis.ttl(redisKey);
+            await redis.set(redisKey, JSON.stringify(stored), 'EX', ttl > 0 ? ttl : 300);
+            return sendResponse(res, 400, false, 'Invalid verification code. Please check your email and try again.');
+        }
+
+        // Single-use OTP: consume immediately after successful verification.
+        await redis.del(redisKey);
+
         const DeletionRequest = (await import('../models/deletionRequest.model')).default;
-        const fullReason = [reason, detailedNotes].filter(Boolean).join(' - ');
-        const generatedTicket = `YARO-DEL-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
+        const existingPending: any = await DeletionRequest.findOne({
+            userId: user._id,
+            status: 'pending',
+        });
 
-        if (user) {
-            await DeletionRequest.create({
-                userId: user._id,
-                yaroId: String(user.userId || cleanId),
-                meethiId: String(user.meethiId || user.userId || cleanId),
-                name: user.name || 'Yaro User',
-                role: user.role || userRole || 'user',
-                phoneNumber: user.phoneNumber || cleanId,
-                reason: fullReason || 'Website self-service deletion request',
-                status: 'pending'
+        if (existingPending) {
+            if (!existingPending.ticketId) {
+                existingPending.ticketId = generateDeletionTicketId();
+                await existingPending.save();
+            }
+            return sendResponse(res, 200, true, 'An account deletion request for this account is already pending review.', {
+                ticketId: existingPending.ticketId,
+                status: existingPending.status,
+                alreadyPending: true,
+                timestamp: existingPending.createdAt?.toISOString?.() || new Date().toISOString(),
+                verificationMethod: existingPending.verificationMethod || 'email_otp',
             });
         }
 
-        return sendResponse(res, 200, true, 'Account deletion request queued successfully', {
+        const fullReason = [String(reason || '').trim(), String(detailedNotes || '').trim()].filter(Boolean).join(' - ');
+        const generatedTicket = generateDeletionTicketId();
+
+        const created = await DeletionRequest.create({
+            userId: user._id,
             ticketId: generatedTicket,
-            timestamp: new Date().toISOString(),
-            accountFound: !!user
+            source: 'web',
+            verificationMethod: 'email_otp',
+            contactEmail: cleanEmail,
+            yaroId: String(user.userId || cleanId),
+            meethiId: String(user.meethiId || user.userId || cleanId),
+            name: user.name || 'Yaro User',
+            role: user.role || userRole || 'user',
+            phoneNumber: user.phoneNumber || '',
+            originalEmail: user.email || '',
+            originalPhoneNumber: user.phoneNumber || '',
+            originalGoogleId: user.googleId || '',
+            originalUserName: user.userName || '',
+            originalImage: user.image || '',
+            reason: fullReason || 'Website self-service deletion request (email OTP verified)',
+            status: 'pending',
+        });
+
+        return sendResponse(res, 200, true, 'Account deletion request verified and submitted successfully.', {
+            ticketId: created.ticketId,
+            status: created.status,
+            alreadyPending: false,
+            timestamp: created.createdAt?.toISOString?.() || new Date().toISOString(),
+            verificationMethod: 'email_otp',
         });
     } catch (error: any) {
         await Logger('publicDeleteAccountRequest', error);
-        return sendResponse(res, 500, false, error.message || 'Error processing deletion request');
+        return sendResponse(res, 500, false, 'Unable to submit deletion request right now. Please try again later.');
+    }
+});
+
+// Step 3: Public status lookup by exact Ticket ID (non-sensitive fields only).
+router.get('/delete-account-request/status/:ticketId', deletionStatusRateLimiter, async (req: Request, res: Response) => {
+    try {
+        const ticketId = String(req.params.ticketId || '').trim().toUpperCase();
+        if (!/^YARO-DEL-\d{4}-\d{6}$/.test(ticketId)) {
+            return sendResponse(res, 400, false, 'Invalid reference ticket ID format. Expected YARO-DEL-YYYY-XXXXXX.');
+        }
+
+        const DeletionRequest = (await import('../models/deletionRequest.model')).default;
+        const record: any = await DeletionRequest.findOne({ ticketId })
+            .select('ticketId status source verificationMethod yaroId createdAt updatedAt')
+            .lean();
+
+        if (!record) {
+            return sendResponse(res, 404, false, 'No account deletion request found for this reference ticket ID.');
+        }
+
+        return sendResponse(res, 200, true, 'Deletion request status fetched successfully.', {
+            ticketId: record.ticketId,
+            status: record.status,
+            source: record.source || 'web',
+            verificationMethod: record.verificationMethod || 'email_otp',
+            maskedUserId: maskIdentifier(record.yaroId),
+            submittedAt: record.createdAt,
+            updatedAt: record.updatedAt,
+        });
+    } catch (error: any) {
+        await Logger('publicDeleteAccountStatus', error);
+        return sendResponse(res, 500, false, 'Unable to check deletion request status right now.');
     }
 });
 
