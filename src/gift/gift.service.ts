@@ -643,14 +643,18 @@ export class GiftService {
       throw err;
     }
 
-    // 8. Calculate Earnings & Credit Receivers
+    // 8. Calculate Earnings & Credit Receivers (self-gifts NEVER mint withdrawable Beans)
     const commissionPercent = GIFT_COMMISSION_PERCENT;
-    const totalHostEarnings = perReceiverEarning * receivers.length;
+    const senderIdStr = String(sender._id);
+    const nonSelfReceivers = receivers.filter((rec) => String(rec._id) !== senderIdStr);
+    const hasSelfGift = nonSelfReceivers.length < receivers.length;
+    const totalHostEarnings = perReceiverEarning * nonSelfReceivers.length;
     const platformCommission = Math.max(0, totalDiamonds - totalHostEarnings);
 
     const receiverBalances: Array<{ userId: string; diamonds: number; coins?: number; beans?: number }> = await Promise.all(
       receivers.map(async (rec) => {
-        if (perReceiverEarning > 0) {
+        const isSelfRecipient = String(rec._id) === senderIdStr;
+        if (perReceiverEarning > 0 && !isSelfRecipient) {
           const updatedRec = await User.findByIdAndUpdate(
             rec._id,
             { $inc: { coins: perReceiverEarning } },
@@ -665,9 +669,9 @@ export class GiftService {
         }
         return {
           userId: String(rec._id),
-          coins: Number(rec.diamonds ?? 0),
+          coins: Number(isSelfRecipient ? (updatedSender as any)?.diamonds ?? rec.diamonds ?? 0 : rec.diamonds ?? 0),
           beans: Number(rec.coins ?? 0),
-          diamonds: Number(rec.diamonds ?? 0),
+          diamonds: Number(isSelfRecipient ? (updatedSender as any)?.diamonds ?? rec.diamonds ?? 0 : rec.diamonds ?? 0),
         };
       })
     );
@@ -697,6 +701,7 @@ export class GiftService {
         comboCount: Number(comboCount) || 1,
         meta: {
           ...pkMeta,
+          isSelfGift: hasSelfGift,
           giftName: gift.name,
           giftIcon: gift.icon,
           animationType: gift.animationType,
