@@ -88,6 +88,8 @@ export interface VoiceRoomState {
   about?: string;
   isLocked?: boolean;
   mode?: string;
+  seatApplyMode?: 'free' | 'request';
+  pendingSeatRequests?: Record<string, { userId: string; seatIndex: number; name: string; avatar: string; requestedAt: number; user?: any }>;
   hasPin?: boolean;
   pendingLiveRequests?: Record<string, any>;
   admins?: string[];
@@ -1790,6 +1792,21 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
         state.seats[seatIndex].isLocked = false;
       }
 
+      // Server-side enforcement of Seat Apply Mode (#12): in 'request' mode, non-moderators cannot sit directly.
+      const isRoomModerator = Boolean(
+        normalizeRoomId(String(user?.userId || '')) === roomId ||
+        actorCaps.canLockSeat ||
+        actorCaps.canCoHost ||
+        (Array.isArray(state.admins) && state.admins.map(String).includes(String(user?.userId || '')))
+      );
+      if (state.seatApplyMode === 'request' && !isRoomModerator) {
+        socket.emit("voice_room:error", {
+          message: "Approval required. Please send a seat request to the room owner or admin.",
+          code: "SEAT_APPROVAL_REQUIRED",
+        });
+        return;
+      }
+
       const isSelfForceMuted = hasMatchingUserId(state.mutedUsers, String(userData?.userId || ''));
       const allocation = allocateRoomSeat(state, seatIndex, userData, seatIndex !== 0 || isSelfForceMuted);
       state.seats = allocation.state.seats;
@@ -1816,6 +1833,151 @@ export const registerVoiceRoomHandlers = (io: Server, socket: AuthenticatedSocke
     } catch (err: any) {
       console.error("[VoiceRoom] Take seat error:", err);
       socket.emit("voice_room:error", { message: err?.message || "Could not update this seat" });
+    }
+  });
+
+  // 2A. Set Seat Apply Mode ('free' | 'request') — Owner/Admin/Global Manager ONLY
+  socket.on("voice_room:set_seat_apply_mode", async (data: { roomId: string; seatApplyMode: 'free' | 'request' }) => {
+    try {
+      const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
+      const nextMode = data?.seatApplyMode === 'request' ? 'request' : 'free';
+      if (!rawRoomId) return;
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
+      const actorId = String((socket as any).voiceUser?.userId || user?.userId || "");
+
+      await withRoomSeatLock(roomId, async () => {
+        const state = await getVoiceRoomState(roomId);
+        const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+        const isAllowed = Boolean(
+          normalizeRoomId(actorId) === roomId ||
+          actorCaps.canLockSeat ||
+          (Array.isArray(state.admins) && state.admins.map(String).includes(actorId))
+        );
+        if (!isAllowed) {
+          socket.emit("voice_room:error", { message: "Only the room owner or admin can change seat apply mode." });
+          return;
+        }
+        state.seatApplyMode = nextMode;
+        if (nextMode === 'free') {
+          state.pendingSeatRequests = {};
+        }
+        await saveVoiceRoomState(state);
+        try {
+          await Room.updateOne(
+            { $or: [{ uniqueId: roomId }, { customDisplayId: roomId }, { ownerId: roomId }] },
+            { $set: { seatApplyMode: nextMode } }
+          );
+        } catch (_) {}
+
+        const payload = { roomId, seatApplyMode: nextMode, pendingSeatRequests: state.pendingSeatRequests || {} };
+        io.to(`voice_room_channel:${roomId}`).emit("voice_room:seat_apply_mode_updated", payload);
+        if (rawRoomId !== roomId) {
+          io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_apply_mode_updated", payload);
+        }
+      });
+    } catch (err: any) {
+      socket.emit("voice_room:error", { message: err?.message || "Failed to update seat apply mode" });
+    }
+  });
+
+  // 2B. Request Seat (Request Mode)
+  socket.on("voice_room:request_seat", async (data: { roomId: string; seatIndex: number }) => {
+    try {
+      const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
+      const seatIndex = Number(data?.seatIndex);
+      if (!rawRoomId || isNaN(seatIndex) || seatIndex < 0) return;
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
+      const userData = (socket as any).voiceUser || (await getCanonicalRoomUser(user));
+      const reqUserId = String(userData?.userId || user?.userId || "");
+      if (!reqUserId) return;
+
+      await withRoomSeatLock(roomId, async () => {
+        const state = await getVoiceRoomState(roomId);
+        const seat = state.seats[seatIndex];
+        if (!seat || seat.isLocked || seat.user) {
+          socket.emit("voice_room:error", { message: "This seat is not available for request." });
+          return;
+        }
+        const requests = { ...(state.pendingSeatRequests || {}) };
+        const now = Date.now();
+        // Expire stale requests older than 5 minutes
+        Object.keys(requests).forEach((k) => {
+          if (now - Number(requests[k]?.requestedAt || 0) > 5 * 60 * 1000) delete requests[k];
+        });
+        requests[reqUserId] = {
+          userId: reqUserId,
+          seatIndex,
+          name: userData?.name || "User",
+          avatar: userData?.avatar || userData?.image || "",
+          requestedAt: now,
+          user: userData,
+        };
+        state.pendingSeatRequests = requests;
+        await saveVoiceRoomState(state);
+
+        const payload = { roomId, pendingSeatRequests: Object.values(requests) };
+        io.to(`voice_room_channel:${roomId}`).emit("voice_room:seat_requests_updated", payload);
+        if (rawRoomId !== roomId) {
+          io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_requests_updated", payload);
+        }
+      });
+    } catch (err: any) {
+      socket.emit("voice_room:error", { message: err?.message || "Failed to send seat request" });
+    }
+  });
+
+  // 2C. Respond to Seat Request (Approve / Reject) — Owner/Admin/Global Manager ONLY
+  socket.on("voice_room:respond_seat_request", async (data: { roomId: string; targetUserId: string; action: 'approve' | 'reject' }) => {
+    try {
+      const rawRoomId = String(data?.roomId || (socket as any).voiceRawRoomId || (socket as any).voiceRoomId || "").trim();
+      const targetUserId = String(data?.targetUserId || "").trim();
+      const action = data?.action === 'approve' ? 'approve' : 'reject';
+      if (!rawRoomId || !targetUserId) return;
+      const roomId = resolveSocketRoomId(socket, rawRoomId);
+      const actorId = String((socket as any).voiceUser?.userId || user?.userId || "");
+
+      await withRoomSeatLock(roomId, async () => {
+        const state = await getVoiceRoomState(roomId);
+        const actorCaps = await getActorOfficialCapabilities(socket, state, roomId, rawRoomId);
+        const isAllowed = Boolean(
+          normalizeRoomId(actorId) === roomId ||
+          actorCaps.canLockSeat ||
+          (Array.isArray(state.admins) && state.admins.map(String).includes(actorId))
+        );
+        if (!isAllowed) {
+          socket.emit("voice_room:error", { message: "Only the room owner or admin can approve or reject seat requests." });
+          return;
+        }
+        const requests = { ...(state.pendingSeatRequests || {}) };
+        const reqEntry = requests[targetUserId];
+        delete requests[targetUserId];
+        state.pendingSeatRequests = requests;
+
+        if (action === 'approve' && reqEntry) {
+          const targetSeatIndex = Number(reqEntry.seatIndex);
+          const reqUser = reqEntry.user || { userId: reqEntry.userId, name: reqEntry.name, avatar: reqEntry.avatar };
+          const isForceMuted = hasMatchingUserId(state.mutedUsers, String(reqUser.userId || targetUserId));
+          try {
+            const allocation = allocateRoomSeat(state, targetSeatIndex, reqUser, targetSeatIndex !== 0 || isForceMuted);
+            state.seats = allocation.state.seats;
+            await saveVoiceRoomState(state);
+            const seatPayload = { roomId, seatIndex: targetSeatIndex, user: reqUser, seats: state.seats };
+            io.to(`voice_room_channel:${roomId}`).emit("voice_room:seat_updated", seatPayload);
+            if (rawRoomId !== roomId) io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_updated", seatPayload);
+          } catch (allocErr: any) {
+            await saveVoiceRoomState(state);
+            socket.emit("voice_room:error", { message: allocErr?.message || "Requested seat is no longer available." });
+          }
+        } else {
+          await saveVoiceRoomState(state);
+        }
+
+        const listPayload = { roomId, pendingSeatRequests: Object.values(requests) };
+        io.to(`voice_room_channel:${roomId}`).emit("voice_room:seat_requests_updated", listPayload);
+        if (rawRoomId !== roomId) io.to(`voice_room_channel:${rawRoomId}`).emit("voice_room:seat_requests_updated", listPayload);
+      });
+    } catch (err: any) {
+      socket.emit("voice_room:error", { message: err?.message || "Failed to process seat request" });
     }
   });
 
