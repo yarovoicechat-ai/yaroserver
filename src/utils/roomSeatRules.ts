@@ -3,10 +3,10 @@ export interface SeatAllocationResult<TState> {
   seatIndex: number;
 }
 
-export const ROOM_SEAT_COUNTS = [8, 10, 12, 14, 15, 17, 18, 20, 24, 26];
+export const ROOM_SEAT_COUNTS = [8, 10, 12, 14, 15, 17, 18, 20, 24, 26, 36];
 export const validateRoomSeatCount = (value: unknown): number => {
   const count = Number(value);
-  if (!ROOM_SEAT_COUNTS.includes(count)) throw new Error('Choose a valid room seat count (12, 17, 20, 26)');
+  if (!ROOM_SEAT_COUNTS.includes(count)) throw new Error('Choose a valid room seat count (12, 17, 20, 26, 36)');
   return count;
 };
 
@@ -15,6 +15,7 @@ export const getSeatTotals = (count: number) => {
   if (count === 17) return { totalCount: 17, topCount: 2, bottomCount: 15, seatsPerRow: 5 };
   if (count === 20) return { totalCount: 20, topCount: 2, bottomCount: 18, seatsPerRow: 6 };
   if (count === 26) return { totalCount: 26, topCount: 2, bottomCount: 24, seatsPerRow: 6 };
+  if (count === 36) return { totalCount: 36, topCount: 6, bottomCount: 30, seatsPerRow: 6 };
   if (count === 10) return { totalCount: 12, topCount: 2, bottomCount: 10, seatsPerRow: 5 };
   if (count === 15) return { totalCount: 17, topCount: 2, bottomCount: 15, seatsPerRow: 5 };
   if (count === 18) return { totalCount: 20, topCount: 2, bottomCount: 18, seatsPerRow: 6 };

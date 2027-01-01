@@ -13,6 +13,7 @@ export interface IRoom extends Document {
     coverImage?: string;
     about?: string;
     seatCount?: number;
+    seatApplyMode?: 'free' | 'request';
     mode?: string;
     pinHash?: string;
     lockExpiresAt?: Date | null;
@@ -69,6 +70,7 @@ const RoomSchema = new Schema<IRoom>({
     coverImage: { type: String, default: '' },
     about: { type: String, default: '' },
     seatCount: { type: Number, default: 8 },
+    seatApplyMode: { type: String, enum: ['free', 'request'], default: 'free' },
     mode: { type: String, default: 'Public' },
     pinHash: { type: String, select: false },
     lockExpiresAt: { type: Date, default: null, index: true },
