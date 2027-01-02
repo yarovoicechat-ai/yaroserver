@@ -28,7 +28,6 @@ const conversationSchema = new Schema<IConversation>(
 // Indexes for performance
 conversationSchema.index({ participants: 1 }); // Find conversations by user
 conversationSchema.index({ updatedAt: -1 }); // Sort by recent activity
-conversationSchema.index({ isArchived: 1 });
 conversationSchema.index({ clearedFor: 1 });
 
 // Model
