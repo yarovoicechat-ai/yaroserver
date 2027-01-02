@@ -12,7 +12,10 @@ import { giftSettlement, GIFT_COMMISSION_PERCENT } from '../utils/giftSettlement
 // Get All Active Gifts (grouped by category for users)
 export const getAllGifts = async (req: AuthRequest, res: Response) => {
     try {
-        const gifts = await Gift.find({ isActive: true }).sort({ cost: 1 });
+        const gifts = await Gift.find({ isActive: true })
+            .select({ __v: 0 })
+            .sort({ cost: 1 })
+            .lean();
         return sendResponse(res, 200, true, "Gifts fetched successfully", gifts);
     } catch (error: any) {
         return sendResponse(res, 500, false, error.message);
@@ -274,10 +277,19 @@ export const createGift = async (req: AuthRequest, res: Response) => {
     }
 };
 
-// Admin: Get All Gifts (including inactive)
+// Admin: Get All Gifts (including inactive) — supports optional safe pagination (?page=1&limit=50)
 export const getAllGiftsAdmin = async (req: AuthRequest, res: Response) => {
     try {
-        const gifts = await Gift.find().sort({ createdAt: -1 });
+        const rawLimit = Number(req.query.limit);
+        const hasPagination = Number.isFinite(rawLimit) && rawLimit > 0;
+        const limit = hasPagination ? Math.min(500, Math.max(1, Math.floor(rawLimit))) : 0;
+        const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+
+        let query = Gift.find().select({ __v: 0 }).sort({ createdAt: -1 });
+        if (hasPagination) {
+            query = query.skip((page - 1) * limit).limit(limit);
+        }
+        const gifts = await query.lean();
         return sendResponse(res, 200, true, "All gifts fetched", gifts);
     } catch (error: any) {
         return sendResponse(res, 500, false, error.message);

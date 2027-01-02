@@ -54,5 +54,8 @@ const giftSchema = new Schema<IGift>(
     { timestamps: true, strict: false }
 );
 
+giftSchema.index({ isActive: 1, cost: 1 });
+giftSchema.index({ createdAt: -1 });
+
 export const Gift: Model<IGift> =
     (mongoose.models.Gift as Model<IGift>) || mongoose.model<IGift>('Gift', giftSchema);
